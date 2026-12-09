@@ -23,6 +23,7 @@ canvas{width:100%;border-radius:8px}
 <button id="save" style="display:none">حفظ الصورة</button>
 <div id="edits"></div>
 <script>
+const MODEL='gemini-3.5-flash-lite';
 const $=id=>document.getElementById(id);
 let img=null,bubbles=[],base=null;
 $('key').value=localStorage.getItem('k')||'';
@@ -55,13 +56,14 @@ $('go').onclick=async()=>{
   draw0();
   const b64=$('cv').toDataURL('image/jpeg',0.9).split(',')[1];
   try{
-    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key='+key,{
+    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+MODEL+':generateContent?key='+key,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:'image/jpeg',data:b64}}]}],
       generationConfig:{responseMimeType:'application/json',temperature:0.3}})});
     const j=await r.json();
     if(!r.ok)throw new Error(j.error?.message||r.status);
-    bubbles=JSON.parse(j.candidates[0].content.parts.map(p=>p.text||'').join(''));
+    const raw=j.candidates[0].content.parts.map(p=>p.text||'').join('').replace(/```json|```/g,'').trim();
+    bubbles=JSON.parse(raw);
     await document.fonts.load('700 20px Cairo');
     render();
     $('edits').innerHTML='';
