@@ -5,369 +5,86 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>مترجم الكوميكس</title>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <style>
 body{font-family:Cairo,sans-serif;margin:0;padding:12px;background:#111;color:#eee}
-input,button,textarea{font:inherit;width:100%;box-sizing:border-box;margin:6px 0;padding:10px;border-radius:8px;border:0}
-button{background:#f5a623;font-weight:700}
-canvas{width:100%;border-radius:8px}
-#log{color:#9f9}
+input,button,textarea,select{font:inherit;width:100%;box-sizing:border-box;margin:6px 0;padding:10px;border-radius:8px;border:0}
+button{background:#f5a623;font-weight:700;color:#111}
+button.on{background:#e11;color:#fff}
+input[type=color]{height:38px;padding:2px}
+#wrap{position:relative}
+canvas{width:100%;display:block;border-radius:8px;background:#fff}
+#sel{position:absolute;border:2px dashed #e11;background:rgba(255,0,0,.18);display:none;pointer-events:none}
+#log{color:#9f9;margin:6px 0}
+#hint{color:#fc6;font-size:14px;min-height:18px}
+details{background:#222;border-radius:8px;padding:8px;margin:6px 0}
+summary{font-weight:700;cursor:pointer}
+#gloss{direction:ltr;text-align:left;font-size:14px}
+#range input{width:90px;display:inline-block}
+.row{display:flex;gap:8px;align-items:center}
+.row button,.row select,.row input{flex:1;width:auto}
+.item{background:#1c1c1c;border-radius:8px;padding:8px;margin:8px 0}
+.orig{direction:ltr;text-align:left;font-size:13px;color:#aaa;margin-bottom:4px}
+.item .row button{padding:6px;margin:4px 0}
+small{color:#aaa}
 </style>
 </head>
 <body>
 <h2>مترجم الكوميكس</h2>
 <input id="key" type="password" placeholder="مفتاح Gemini API">
-<input id="file" type="file" accept="image/*">
+
+<details>
+<summary>قاموس أسماء الشخصيات (اضغط للتعديل)</summary>
+<small>كل شخصية في سطر: الأسماء الأجنبية (بينها /) = الاسم العربي المعتمد في مجلتك. السطور اللي الاسم العربي فيها فاضي بتتجاهل.</small>
+<textarea id="gloss" rows="12"></textarea>
+</details>
+
+<input id="file" type="file" multiple accept="image/*,.pdf,.cbz,.cbr,.zip,.rar">
+<div id="range" style="display:none">
+من صفحة <input id="from" type="number" min="1"> إلى <input id="to" type="number" min="1">
+</div>
 <button id="go">ترجم</button>
 <div id="log"></div>
-<canvas id="cv"></canvas>
-<button id="save" style="display:none">حفظ الصورة</button>
-<div id="edits"></div>
+
+<div id="viewer" style="display:none">
+  <div class="row">
+    <button id="prev">السابقة</button>
+    <span id="pn"></span>
+    <button id="next">التالية</button>
+  </div>
+
+  <div class="row">
+    <button id="tsmart">مسح ذكي</button>
+    <button id="tfull">مسح كامل</button>
+    <button id="ttext">إضافة نص</button>
+  </div>
+  <button id="tundo">تراجع آخر مسح</button>
+  <div id="hint"></div>
+
+  <div id="wrap">
+    <canvas id="cv"></canvas>
+    <div id="sel"></div>
+  </div>
+
+  <button id="retry">إعادة ترجمة هذه الصفحة</button>
+  <button id="savep">حفظ الصفحة كصورة</button>
+  <div class="row">
+    <button id="pdfb">تصدير الكل PDF</button>
+    <button id="cbzb">تصدير الكل CBZ</button>
+  </div>
+  <div id="edits"></div>
+</div>
+
 <script>
 const MODEL='gemini-3.5-flash-lite';
+const MAXW=1600;
 const $=id=>document.getElementById(id);
-let img=null,bubbles=[],base=null;
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+let src=null,pages=[],cur=0,base=null,orig=null,hl=-1,busy=false,tm=null;
+let tool=null,drag=null;
+
 $('key').value=localStorage.getItem('k')||'';
-
-$('file').onchange=e=>{
-  const f=e.target.files[0];if(!f)return;
-  const i=new Image();
-  i.onload=()=>{img=i;draw0();};
-  i.src=URL.createObjectURL(f);
-};
-
-function draw0(){
-  const s=Math.min(1,1600/img.width),cv=$('cv');
-  cv.width=Math.round(img.width*s);cv.height=Math.round(img.height*s);
-  const c=cv.getContext('2d');
-  c.drawImage(img,0,0,cv.width,cv.height);
-  base=c.getImageData(0,0,cv.width,cv.height);
-}
-
-const PROMPT=`This is a comic page. Detect the source language automatically.
-Find ALL readable text on the page: speech bubbles, thought bubbles, caption boxes, signs, labels, price tags, shop texts, and credits. Skip huge stylized sound effects that are part of the artwork, logos, and any copyright watermark symbol.
-Return a JSON array. Each item: {"box":[ymin,xmin,ymax,xmax], "lines":N, "text":"original text", "ar":"Arabic translation"}.
-Rules for box: coordinates are 0-1000 relative to the image, and the box must TIGHTLY cover only the letters of that text (all of its lines together), not the bubble outline and not the bubble tail.
-Rules for lines: N is the number of text lines the original text occupies.
-Rules for ar: professional, natural Arabic in simplified Modern Standard Arabic, matching each character's tone, using the whole page as context, and kept about as short as the original so it fits. Do not add diacritics. Attach punctuation directly to the word with no space before it.`;
-
-const fix=s=>String(s||'').replace(/\s+([!؟?،.:؛…])/g,'$1').replace(/\s+/g,' ').trim();
-
-$('go').onclick=async()=>{
-  const key=$('key').value.trim();
-  if(!key||!img){$('log').textContent='ادخل المفتاح وارفع صورة';return;}
-  localStorage.setItem('k',key);
-  $('log').textContent='جاري التحليل والترجمة...';
-  draw0();
-  const b64=$('cv').toDataURL('image/jpeg',0.9).split(',')[1];
-  try{
-    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+MODEL+':generateContent?key='+key,{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:'image/jpeg',data:b64}}]}],
-      generationConfig:{responseMimeType:'application/json',temperature:0.3}})});
-    const j=await r.json();
-    if(!r.ok)throw new Error(j.error?.message||r.status);
-    const raw=j.candidates[0].content.parts.map(p=>p.text||'').join('').replace(/```json|```/g,'').trim();
-    bubbles=JSON.parse(raw);
-    bubbles.forEach(b=>{b.ar=fix(b.ar);});
-    await document.fonts.load('700 20px Cairo');
-    render();
-    $('edits').innerHTML='';
-    bubbles.forEach(b=>{
-      const t=document.createElement('textarea');
-      t.value=b.ar;t.placeholder=b.text||'';
-      t.oninput=()=>{b.ar=fix(t.value);render();};
-      $('edits').appendChild(t);
-    });
-    $('log').textContent='تمت الترجمة ✅ عدد النصوص: '+bubbles.length;
-  }catch(e){$('log').textContent='خطأ: '+e.message;}
-};
-
-function lum(r,g,b){return r*.3+g*.59+b*.11;}
-
-function modeColor(x1,y1,x2,y2){
-  const W=base.width,d=base.data,bins=new Map();
-  for(let y=y1;y<y2;y++)for(let x=x1;x<x2;x++){
-    const i=(y*W+x)*4,k=(d[i]>>5)*64+(d[i+1]>>5)*8+(d[i+2]>>5);
-    let o=bins.get(k);
-    if(!o){o={n:0,r:0,g:0,b:0};bins.set(k,o);}
-    o.n++;o.r+=d[i];o.g+=d[i+1];o.b+=d[i+2];
-  }
-  let best=null;
-  bins.forEach(o=>{if(!best||o.n>best.n)best=o;});
-  return best?[best.r/best.n|0,best.g/best.n|0,best.b/best.n|0]:[255,255,255];
-}
-
-function runAt(I,rw,rh,y,cx){
-  if(y<0||y>=rh)return null;
-  cx=Math.max(0,Math.min(rw-1,cx));
-  const row=y*rw;
-  let x=-1;
-  for(let k=0;k<rw;k++){
-    const a=cx+k,b=cx-k;
-    if(a<rw&&I[row+a]){x=a;break;}
-    if(b>=0&&I[row+b]){x=b;break;}
-  }
-  if(x<0)return null;
-  let l=x,r=x;
-  while(l>0&&I[row+l-1])l--;
-  while(r<rw-1&&I[row+r+1])r++;
-  return[l,r];
-}
-
-/* فقاعة: نلاقي شكلها الحقيقي ونمسح الحروف اللي جواها */
-function cleanBubble(c,x1,y1,x2,y2){
-  const W=base.width,H=base.height,d=base.data;
-  const bx1=Math.floor(x1),by1=Math.floor(y1),bx2=Math.ceil(x2),by2=Math.ceil(y2);
-  const bw=x2-x1,bh=y2-y1;
-  const mx=Math.max(bw*0.8,30),my=Math.max(bh*0.8,30);
-  const rx=Math.max(0,Math.floor(x1-mx)),ry=Math.max(0,Math.floor(y1-my));
-  const rx2=Math.min(W,Math.ceil(x2+mx)),ry2=Math.min(H,Math.ceil(y2+my));
-  const rw=rx2-rx,rh=ry2-ry;
-  const col=modeColor(bx1,by1,bx2,by2),br=col[0],bg=col[1],bb=col[2];
-  const TOL=70;
-  const near=i=>Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb)<=TOL;
-
-  const B=new Uint8Array(rw*rh);
-  const st=[];
-  for(let y=by1;y<by2;y++)for(let x=bx1;x<bx2;x++){
-    if(x<rx||y<ry||x>=rx2||y>=ry2)continue;
-    if(near((y*W+x)*4)){
-      const p=(y-ry)*rw+(x-rx);
-      if(!B[p]){B[p]=1;st.push(p);}
-    }
-  }
-  if(st.length<20)return null;
-  while(st.length){
-    const p=st.pop(),x=p%rw,y=(p-x)/rw;
-    if(x>0&&!B[p-1]&&near(((ry+y)*W+rx+x-1)*4)){B[p-1]=1;st.push(p-1);}
-    if(x<rw-1&&!B[p+1]&&near(((ry+y)*W+rx+x+1)*4)){B[p+1]=1;st.push(p+1);}
-    if(y>0&&!B[p-rw]&&near(((ry+y-1)*W+rx+x)*4)){B[p-rw]=1;st.push(p-rw);}
-    if(y<rh-1&&!B[p+rw]&&near(((ry+y+1)*W+rx+x)*4)){B[p+rw]=1;st.push(p+rw);}
-  }
-  let area=0,touch=0;
-  for(let p=0;p<rw*rh;p++){
-    if(!B[p])continue;
-    area++;
-    const x=p%rw,y=(p-x)/rw;
-    if(x===0||y===0||x===rw-1||y===rh-1)touch++;
-  }
-  if(touch>0.12*2*(rw+rh)||area>12*bw*bh||area<0.2*bw*bh)return null;
-
-  // الحروف = بكسلات مش من لون الفقاعة ومحاطة بيها بالكامل
-  const reach=new Uint8Array(rw*rh);
-  const seed=(x,y)=>{const p=y*rw+x;if(!B[p]&&!reach[p]){reach[p]=1;st.push(p);}};
-  for(let x=0;x<rw;x++){seed(x,0);seed(x,rh-1);}
-  for(let y=0;y<rh;y++){seed(0,y);seed(rw-1,y);}
-  while(st.length){
-    const p=st.pop(),x=p%rw,y=(p-x)/rw;
-    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-      const nx=x+dx,ny=y+dy;
-      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
-      const q=ny*rw+nx;
-      if(!B[q]&&!reach[q]){reach[q]=1;st.push(q);}
-    }
-  }
-  const I=new Uint8Array(rw*rh),hole=new Uint8Array(rw*rh);
-  for(let p=0;p<rw*rh;p++){
-    if(B[p])I[p]=1;
-    else if(!reach[p]){hole[p]=1;I[p]=1;}
-  }
-
-  // لون الحبر الأصلي
-  let ir=0,ig=0,ib=0,inn=0;
-  for(let p=0;p<rw*rh;p++){
-    if(!hole[p])continue;
-    const x=p%rw,y=(p-x)/rw,i=((ry+y)*W+rx+x)*4;
-    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
-    if(dist>140){ir+=d[i];ig+=d[i+1];ib+=d[i+2];inn++;}
-  }
-  const ink=inn>6?[ir/inn|0,ig/inn|0,ib/inn|0]:null;
-
-  // مسح الحروف وحوافها
-  const dil=new Uint8Array(rw*rh);
-  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    if(!hole[y*rw+x])continue;
-    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
-      const nx=x+dx,ny=y+dy;
-      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
-      const q=ny*rw+nx;
-      if(I[q])dil[q]=1;
-    }
-  }
-  const out=c.getImageData(rx,ry,rw,rh);
-  for(let p=0;p<rw*rh;p++){
-    if(dil[p]){out.data[p*4]=br;out.data[p*4+1]=bg;out.data[p*4+2]=bb;out.data[p*4+3]=255;}
-  }
-  c.putImageData(out,rx,ry);
-
-  const cxr=Math.round((x1+x2)/2)-rx;
-  return{
-    bg:[br,bg,bb],ink,
-    getRun:ya=>{
-      const r=runAt(I,rw,rh,Math.round(ya)-ry,cxr);
-      return r?[r[0]+rx,r[1]+rx]:null;
-    }
-  };
-}
-
-/* نص على الرسم (لافتات وغيرها): مسح الحبر وترميم الخلفية */
-function cleanArt(c,x1,y1,x2,y2){
-  const W=base.width,H=base.height,d=base.data;
-  const pad=3;
-  const rx=Math.max(0,Math.floor(x1-pad)),ry=Math.max(0,Math.floor(y1-pad));
-  const rx2=Math.min(W,Math.ceil(x2+pad)),ry2=Math.min(H,Math.ceil(y2+pad));
-  const rw=rx2-rx,rh=ry2-ry;
-  const col=modeColor(rx,ry,rx2,ry2),br=col[0],bg=col[1],bb=col[2];
-  const mask=new Uint8Array(rw*rh);
-  let ir=0,ig=0,ib=0,inn=0;
-  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    const i=((ry+y)*W+rx+x)*4;
-    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
-    if(dist>90){
-      mask[y*rw+x]=1;
-      if(dist>140){ir+=d[i];ig+=d[i+1];ib+=d[i+2];inn++;}
-    }
-  }
-  const ink=inn>6?[ir/inn|0,ig/inn|0,ib/inn|0]:null;
-  const fin=new Uint8Array(rw*rh);
-  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    if(!mask[y*rw+x])continue;
-    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
-      const nx=x+dx,ny=y+dy;
-      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
-      fin[ny*rw+nx]=1;
-    }
-  }
-  const out=c.getImageData(rx,ry,rw,rh);
-  const px=(x,y)=>((ry+y)*W+rx+x)*4;
-  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    if(!fin[y*rw+x])continue;
-    let sr=0,sg=0,sb=0,sw=0;
-    const add=(nx,ny,dist)=>{const i=px(nx,ny),wt=1/dist;sr+=d[i]*wt;sg+=d[i+1]*wt;sb+=d[i+2]*wt;sw+=wt;};
-    for(let l=x-1,k=1;l>=0;l--,k++){if(!fin[y*rw+l]){add(l,y,k);break;}}
-    for(let r=x+1,k=1;r<rw;r++,k++){if(!fin[y*rw+r]){add(r,y,k);break;}}
-    for(let u=y-1,k=1;u>=0;u--,k++){if(!fin[u*rw+x]){add(x,u,k);break;}}
-    for(let v=y+1,k=1;v<rh;v++,k++){if(!fin[v*rw+x]){add(x,v,k);break;}}
-    const o=(y*rw+x)*4;
-    if(sw>0){out.data[o]=sr/sw;out.data[o+1]=sg/sw;out.data[o+2]=sb/sw;}
-    else{out.data[o]=br;out.data[o+1]=bg;out.data[o+2]=bb;}
-    out.data[o+3]=255;
-  }
-  c.putImageData(out,rx,ry);
-
-  const ex=(x2-x1)*0.06,ey=(y2-y1)*0.06;
-  return{
-    bg:[br,bg,bb],ink,
-    getRun:ya=>(ya>=y1-ey&&ya<=y2+ey)?[x1-ex,x2+ex]:null
-  };
-}
-
-/* توزيع النص جوه شكل الفقاعة */
-function layout(c,t,getRun,cy,cap){
-  const words=t.split(/\s+/).filter(Boolean);
-  if(!words.length)return null;
-  for(let fs=Math.floor(cap);fs>=9;fs--){
-    c.font=`700 ${fs}px Cairo`;
-    const lh=fs*1.25;
-    const ww=words.map(w=>c.measureText(w).width);
-    const sp=c.measureText(' ').width;
-    const avail=(top,li)=>{
-      const ya=top+li*lh,yb=ya+lh;
-      let L=-1e9,R=1e9;
-      for(const yy of[ya+lh*0.15,(ya+yb)/2,yb-lh*0.15]){
-        const r=getRun(yy);
-        if(!r)return null;
-        L=Math.max(L,r[0]);R=Math.min(R,r[1]);
-      }
-      const w=(R-L)*0.9;
-      return w>0?{w,cx:(L+R)/2}:null;
-    };
-    const wrapN=(n,f)=>{
-      const top=cy-n*lh/2;
-      const lines=[];let cur=[],curW=0,li=0;
-      let av=avail(top,0);
-      if(!av)return null;
-      for(let k=0;k<words.length;k++){
-        const add=cur.length?curW+sp+ww[k]:ww[k];
-        if(add<=av.w*f){cur.push(words[k]);curW=add;}
-        else{
-          if(!cur.length)return null;
-          lines.push(cur.join(' '));
-          li++;
-          if(li>=n)return null;
-          av=avail(top,li);
-          if(!av||ww[k]>av.w*f)return null;
-          cur=[words[k]];curW=ww[k];
-        }
-      }
-      lines.push(cur.join(' '));
-      return lines;
-    };
-    for(let n=1;n<=words.length;n++){
-      let lines=wrapN(n,1);
-      if(!lines)continue;
-      const m=lines.length;
-      // موازنة طول السطور
-      for(let f=0.95;f>=0.6;f-=0.05){
-        const t2=wrapN(m,f);
-        if(t2&&t2.length===m)lines=t2;else break;
-      }
-      const top=cy-m*lh/2,res=[];
-      for(let li=0;li<m;li++){
-        const av=avail(top,li);
-        res.push({s:lines[li],x:av?av.cx:0,y:top+li*lh+lh/2});
-      }
-      return{fs,lines:res};
-    }
-  }
-  return null;
-}
-
-function render(){
-  const cv=$('cv'),c=cv.getContext('2d'),W=cv.width,H=cv.height;
-  c.putImageData(base,0,0);
-  const items=[];
-  bubbles.forEach(b=>{
-    if(!b.box||b.box.length<4)return;
-    let y1=b.box[0]/1000*H,x1=b.box[1]/1000*W,y2=b.box[2]/1000*H,x2=b.box[3]/1000*W;
-    if(x2<x1){const t=x1;x1=x2;x2=t;}
-    if(y2<y1){const t=y1;y1=y2;y2=t;}
-    x1=Math.max(0,x1);y1=Math.max(0,y1);x2=Math.min(W,x2);y2=Math.min(H,y2);
-    if(x2-x1<3||y2-y1<3)return;
-    const res=cleanBubble(c,x1,y1,x2,y2)||cleanArt(c,x1,y1,x2,y2);
-    items.push({b,x1,y1,x2,y2,res});
-  });
-  items.forEach(it=>{
-    const{b,x1,y1,x2,y2,res}=it;
-    const cx=(x1+x2)/2,cy=(y1+y2)/2;
-    const nl=Math.max(1,Math.round(Number(b.lines)||1));
-    const cap=Math.max(10,Math.min((y2-y1)/nl*1.05,W*0.05));
-    const bgc=res.bg;
-    let color=lum(bgc[0],bgc[1],bgc[2])<110?'#fff':'#111';
-    if(res.ink&&Math.abs(lum(res.ink[0],res.ink[1],res.ink[2])-lum(bgc[0],bgc[1],bgc[2]))>80){
-      color=`rgb(${res.ink[0]},${res.ink[1]},${res.ink[2]})`;
-    }
-    c.fillStyle=color;c.direction='rtl';c.textAlign='center';c.textBaseline='middle';
-    const txt=b.ar||'';
-    if(!txt)return;
-    const lay=layout(c,txt,res.getRun,cy,cap);
-    if(lay){
-      c.font=`700 ${lay.fs}px Cairo`;
-      lay.lines.forEach(l=>c.fillText(l.s,l.x,l.y));
-    }else{
-      c.font='700 9px Cairo';
-      c.fillText(txt,cx,cy);
-    }
-  });
-  $('save').style.display='block';
-}
-
-$('save').onclick=()=>{
-  $('cv').toBlob(b=>{
-    const a=document.createElement('a');
-    a.href=URL.createObjectURL(b);a.download='translated.png';a.click();
-  });
-};
-</script>
-</body>
-</html>
+const DEF_GLOSS=`Mickey Mouse / Topolino /
