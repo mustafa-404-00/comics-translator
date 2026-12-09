@@ -37,17 +37,20 @@ $('file').onchange=e=>{
 
 function draw0(){
   const s=Math.min(1,1600/img.width),cv=$('cv');
-  cv.width=img.width*s;cv.height=img.height*s;
+  cv.width=Math.round(img.width*s);cv.height=Math.round(img.height*s);
   const c=cv.getContext('2d');
   c.drawImage(img,0,0,cv.width,cv.height);
   base=c.getImageData(0,0,cv.width,cv.height);
 }
 
 const PROMPT=`This is a comic page. Detect the source language automatically.
-Find every text in speech bubbles, thought bubbles and caption boxes. Skip big sound effects that are drawn as part of the artwork.
-Return a JSON array. Each item: {"box":[ymin,xmin,ymax,xmax], "text":"original text", "ar":"Arabic translation"}.
-Rules for box: coordinates are 0-1000 relative to the image, and the box must TIGHTLY cover only the letters of the text, not the bubble outline, not the bubble tail.
-Rules for ar: professional, natural Arabic in simplified Modern Standard Arabic, matching each character's tone, using the whole page as context, and kept about as short as the original so it fits the bubble. Do not add diacritics.`;
+Find ALL readable text on the page: speech bubbles, thought bubbles, caption boxes, signs, labels, price tags, shop texts, and credits. Skip huge stylized sound effects that are part of the artwork, logos, and any copyright watermark symbol.
+Return a JSON array. Each item: {"box":[ymin,xmin,ymax,xmax], "lines":N, "text":"original text", "ar":"Arabic translation"}.
+Rules for box: coordinates are 0-1000 relative to the image, and the box must TIGHTLY cover only the letters of that text (all of its lines together), not the bubble outline and not the bubble tail.
+Rules for lines: N is the number of text lines the original text occupies.
+Rules for ar: professional, natural Arabic in simplified Modern Standard Arabic, matching each character's tone, using the whole page as context, and kept about as short as the original so it fits. Do not add diacritics. Attach punctuation directly to the word with no space before it.`;
+
+const fix=s=>String(s||'').replace(/\s+([!؟?،.:؛…])/g,'$1').replace(/\s+/g,' ').trim();
 
 $('go').onclick=async()=>{
   const key=$('key').value.trim();
@@ -65,131 +68,296 @@ $('go').onclick=async()=>{
     if(!r.ok)throw new Error(j.error?.message||r.status);
     const raw=j.candidates[0].content.parts.map(p=>p.text||'').join('').replace(/```json|```/g,'').trim();
     bubbles=JSON.parse(raw);
+    bubbles.forEach(b=>{b.ar=fix(b.ar);});
     await document.fonts.load('700 20px Cairo');
     render();
     $('edits').innerHTML='';
     bubbles.forEach(b=>{
       const t=document.createElement('textarea');
-      t.value=b.ar;t.oninput=()=>{b.ar=t.value;render();};
+      t.value=b.ar;t.placeholder=b.text||'';
+      t.oninput=()=>{b.ar=fix(t.value);render();};
       $('edits').appendChild(t);
     });
-    $('log').textContent='تمت الترجمة ✅ عدد الفقاعات: '+bubbles.length;
+    $('log').textContent='تمت الترجمة ✅ عدد النصوص: '+bubbles.length;
   }catch(e){$('log').textContent='خطأ: '+e.message;}
 };
 
-/* مسح حروف النص فقط وترك لون الفقاعة وحدودها */
-function eraseText(c,x1,y1,x2,y2){
-  const W=base.width,H=base.height,d=base.data;
-  const pad=Math.max(6,Math.round(W*0.008));
-  const rx=Math.max(0,Math.floor(x1-pad)),ry=Math.max(0,Math.floor(y1-pad));
-  const rx2=Math.min(W,Math.ceil(x2+pad)),ry2=Math.min(H,Math.ceil(y2+pad));
-  const rw=rx2-rx,rh=ry2-ry;
-  if(rw<4||rh<4)return{r:255,g:255,b:255};
+function lum(r,g,b){return r*.3+g*.59+b*.11;}
 
-  // لون الفقاعة = اللون الأكثر تكرارا داخل المنطقة
-  const bins=new Map();
-  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    const i=((ry+y)*W+rx+x)*4;
-    const k=(d[i]>>4)*256+(d[i+1]>>4)*16+(d[i+2]>>4);
+function modeColor(x1,y1,x2,y2){
+  const W=base.width,d=base.data,bins=new Map();
+  for(let y=y1;y<y2;y++)for(let x=x1;x<x2;x++){
+    const i=(y*W+x)*4,k=(d[i]>>5)*64+(d[i+1]>>5)*8+(d[i+2]>>5);
     let o=bins.get(k);
     if(!o){o={n:0,r:0,g:0,b:0};bins.set(k,o);}
     o.n++;o.r+=d[i];o.g+=d[i+1];o.b+=d[i+2];
   }
   let best=null;
   bins.forEach(o=>{if(!best||o.n>best.n)best=o;});
-  const br=best.r/best.n|0,bg=best.g/best.n|0,bb=best.b/best.n|0;
+  return best?[best.r/best.n|0,best.g/best.n|0,best.b/best.n|0]:[255,255,255];
+}
 
-  // البكسلات المختلفة عن لون الفقاعة
-  const mask=new Uint8Array(rw*rh);
-  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    const i=((ry+y)*W+rx+x)*4;
-    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
-    if(dist>70)mask[y*rw+x]=1;
+function runAt(I,rw,rh,y,cx){
+  if(y<0||y>=rh)return null;
+  cx=Math.max(0,Math.min(rw-1,cx));
+  const row=y*rw;
+  let x=-1;
+  for(let k=0;k<rw;k++){
+    const a=cx+k,b=cx-k;
+    if(a<rw&&I[row+a]){x=a;break;}
+    if(b>=0&&I[row+b]){x=b;break;}
   }
+  if(x<0)return null;
+  let l=x,r=x;
+  while(l>0&&I[row+l-1])l--;
+  while(r<rw-1&&I[row+r+1])r++;
+  return[l,r];
+}
 
-  // المكونات المتصلة: اللي بتلمس حافة المنطقة (حدود الفقاعة) نسيبها، والباقي هو الحروف
-  const lab=new Int32Array(rw*rh);
-  const erase=new Uint8Array(rw*rh);
-  const keep=new Uint8Array(rw*rh);
-  let id=0;
-  for(let s=0;s<rw*rh;s++){
-    if(!mask[s]||lab[s])continue;
-    id++;
-    const stack=[s];lab[s]=id;
-    const pix=[];let touch=false;
-    while(stack.length){
-      const p=stack.pop();pix.push(p);
-      const x=p%rw,y=(p-x)/rw;
-      if(x===0||y===0||x===rw-1||y===rh-1)touch=true;
-      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
-        const nx=x+dx,ny=y+dy;
-        if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
-        const q=ny*rw+nx;
-        if(mask[q]&&!lab[q]){lab[q]=id;stack.push(q);}
-      }
+/* فقاعة: نلاقي شكلها الحقيقي ونمسح الحروف اللي جواها */
+function cleanBubble(c,x1,y1,x2,y2){
+  const W=base.width,H=base.height,d=base.data;
+  const bx1=Math.floor(x1),by1=Math.floor(y1),bx2=Math.ceil(x2),by2=Math.ceil(y2);
+  const bw=x2-x1,bh=y2-y1;
+  const mx=Math.max(bw*0.8,30),my=Math.max(bh*0.8,30);
+  const rx=Math.max(0,Math.floor(x1-mx)),ry=Math.max(0,Math.floor(y1-my));
+  const rx2=Math.min(W,Math.ceil(x2+mx)),ry2=Math.min(H,Math.ceil(y2+my));
+  const rw=rx2-rx,rh=ry2-ry;
+  const col=modeColor(bx1,by1,bx2,by2),br=col[0],bg=col[1],bb=col[2];
+  const TOL=70;
+  const near=i=>Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb)<=TOL;
+
+  const B=new Uint8Array(rw*rh);
+  const st=[];
+  for(let y=by1;y<by2;y++)for(let x=bx1;x<bx2;x++){
+    if(x<rx||y<ry||x>=rx2||y>=ry2)continue;
+    if(near((y*W+x)*4)){
+      const p=(y-ry)*rw+(x-rx);
+      if(!B[p]){B[p]=1;st.push(p);}
     }
-    pix.forEach(p=>{if(touch)keep[p]=1;else erase[p]=1;});
+  }
+  if(st.length<20)return null;
+  while(st.length){
+    const p=st.pop(),x=p%rw,y=(p-x)/rw;
+    if(x>0&&!B[p-1]&&near(((ry+y)*W+rx+x-1)*4)){B[p-1]=1;st.push(p-1);}
+    if(x<rw-1&&!B[p+1]&&near(((ry+y)*W+rx+x+1)*4)){B[p+1]=1;st.push(p+1);}
+    if(y>0&&!B[p-rw]&&near(((ry+y-1)*W+rx+x)*4)){B[p-rw]=1;st.push(p-rw);}
+    if(y<rh-1&&!B[p+rw]&&near(((ry+y+1)*W+rx+x)*4)){B[p+rw]=1;st.push(p+rw);}
+  }
+  let area=0,touch=0;
+  for(let p=0;p<rw*rh;p++){
+    if(!B[p])continue;
+    area++;
+    const x=p%rw,y=(p-x)/rw;
+    if(x===0||y===0||x===rw-1||y===rh-1)touch++;
+  }
+  if(touch>0.12*2*(rw+rh)||area>12*bw*bh||area<0.2*bw*bh)return null;
+
+  // الحروف = بكسلات مش من لون الفقاعة ومحاطة بيها بالكامل
+  const reach=new Uint8Array(rw*rh);
+  const seed=(x,y)=>{const p=y*rw+x;if(!B[p]&&!reach[p]){reach[p]=1;st.push(p);}};
+  for(let x=0;x<rw;x++){seed(x,0);seed(x,rh-1);}
+  for(let y=0;y<rh;y++){seed(0,y);seed(rw-1,y);}
+  while(st.length){
+    const p=st.pop(),x=p%rw,y=(p-x)/rw;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      const nx=x+dx,ny=y+dy;
+      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
+      const q=ny*rw+nx;
+      if(!B[q]&&!reach[q]){reach[q]=1;st.push(q);}
+    }
+  }
+  const I=new Uint8Array(rw*rh),hole=new Uint8Array(rw*rh);
+  for(let p=0;p<rw*rh;p++){
+    if(B[p])I[p]=1;
+    else if(!reach[p]){hole[p]=1;I[p]=1;}
   }
 
-  // توسيع بسيط لمسح الحواف الناعمة للحروف
-  const fin=new Uint8Array(rw*rh);
+  // لون الحبر الأصلي
+  let ir=0,ig=0,ib=0,inn=0;
+  for(let p=0;p<rw*rh;p++){
+    if(!hole[p])continue;
+    const x=p%rw,y=(p-x)/rw,i=((ry+y)*W+rx+x)*4;
+    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
+    if(dist>140){ir+=d[i];ig+=d[i+1];ib+=d[i+2];inn++;}
+  }
+  const ink=inn>6?[ir/inn|0,ig/inn|0,ib/inn|0]:null;
+
+  // مسح الحروف وحوافها
+  const dil=new Uint8Array(rw*rh);
   for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
-    if(!erase[y*rw+x])continue;
+    if(!hole[y*rw+x])continue;
     for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
       const nx=x+dx,ny=y+dy;
       if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
       const q=ny*rw+nx;
-      if(!keep[q])fin[q]=1;
+      if(I[q])dil[q]=1;
     }
   }
-
   const out=c.getImageData(rx,ry,rw,rh);
   for(let p=0;p<rw*rh;p++){
-    if(fin[p]){out.data[p*4]=br;out.data[p*4+1]=bg;out.data[p*4+2]=bb;out.data[p*4+3]=255;}
+    if(dil[p]){out.data[p*4]=br;out.data[p*4+1]=bg;out.data[p*4+2]=bb;out.data[p*4+3]=255;}
   }
   c.putImageData(out,rx,ry);
-  return{r:br,g:bg,b:bb};
+
+  const cxr=Math.round((x1+x2)/2)-rx;
+  return{
+    bg:[br,bg,bb],ink,
+    getRun:ya=>{
+      const r=runAt(I,rw,rh,Math.round(ya)-ry,cxr);
+      return r?[r[0]+rx,r[1]+rx]:null;
+    }
+  };
 }
 
-function wrap(c,t,w){
-  const lines=[];let cur='';
-  t.split(/\s+/).filter(Boolean).forEach(wd=>{
-    const test=cur?cur+' '+wd:wd;
-    if(c.measureText(test).width>w&&cur){lines.push(cur);cur=wd;}else cur=test;
-  });
-  if(cur)lines.push(cur);
-  return lines;
+/* نص على الرسم (لافتات وغيرها): مسح الحبر وترميم الخلفية */
+function cleanArt(c,x1,y1,x2,y2){
+  const W=base.width,H=base.height,d=base.data;
+  const pad=3;
+  const rx=Math.max(0,Math.floor(x1-pad)),ry=Math.max(0,Math.floor(y1-pad));
+  const rx2=Math.min(W,Math.ceil(x2+pad)),ry2=Math.min(H,Math.ceil(y2+pad));
+  const rw=rx2-rx,rh=ry2-ry;
+  const col=modeColor(rx,ry,rx2,ry2),br=col[0],bg=col[1],bb=col[2];
+  const mask=new Uint8Array(rw*rh);
+  let ir=0,ig=0,ib=0,inn=0;
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    const i=((ry+y)*W+rx+x)*4;
+    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
+    if(dist>90){
+      mask[y*rw+x]=1;
+      if(dist>140){ir+=d[i];ig+=d[i+1];ib+=d[i+2];inn++;}
+    }
+  }
+  const ink=inn>6?[ir/inn|0,ig/inn|0,ib/inn|0]:null;
+  const fin=new Uint8Array(rw*rh);
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    if(!mask[y*rw+x])continue;
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+      const nx=x+dx,ny=y+dy;
+      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
+      fin[ny*rw+nx]=1;
+    }
+  }
+  const out=c.getImageData(rx,ry,rw,rh);
+  const px=(x,y)=>((ry+y)*W+rx+x)*4;
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    if(!fin[y*rw+x])continue;
+    let sr=0,sg=0,sb=0,sw=0;
+    const add=(nx,ny,dist)=>{const i=px(nx,ny),wt=1/dist;sr+=d[i]*wt;sg+=d[i+1]*wt;sb+=d[i+2]*wt;sw+=wt;};
+    for(let l=x-1,k=1;l>=0;l--,k++){if(!fin[y*rw+l]){add(l,y,k);break;}}
+    for(let r=x+1,k=1;r<rw;r++,k++){if(!fin[y*rw+r]){add(r,y,k);break;}}
+    for(let u=y-1,k=1;u>=0;u--,k++){if(!fin[u*rw+x]){add(x,u,k);break;}}
+    for(let v=y+1,k=1;v<rh;v++,k++){if(!fin[v*rw+x]){add(x,v,k);break;}}
+    const o=(y*rw+x)*4;
+    if(sw>0){out.data[o]=sr/sw;out.data[o+1]=sg/sw;out.data[o+2]=sb/sw;}
+    else{out.data[o]=br;out.data[o+1]=bg;out.data[o+2]=bb;}
+    out.data[o+3]=255;
+  }
+  c.putImageData(out,rx,ry);
+
+  const ex=(x2-x1)*0.06,ey=(y2-y1)*0.06;
+  return{
+    bg:[br,bg,bb],ink,
+    getRun:ya=>(ya>=y1-ey&&ya<=y2+ey)?[x1-ex,x2+ex]:null
+  };
 }
 
-function fits(c,t,w,h,fs){
-  c.font=`700 ${fs}px Cairo`;
+/* توزيع النص جوه شكل الفقاعة */
+function layout(c,t,getRun,cy,cap){
   const words=t.split(/\s+/).filter(Boolean);
-  for(const wd of words){if(c.measureText(wd).width>w)return null;}
-  const lines=wrap(c,t,w);
-  return lines.length*fs*1.3<=h?lines:null;
-}
-
-function drawText(c,t,x,y,w,h,col){
-  c.fillStyle=col;c.direction='rtl';c.textAlign='center';c.textBaseline='middle';
-  let fs=Math.min(64,Math.floor(h)),lines=null;
-  for(;fs>=9;fs-=1){lines=fits(c,t,w,h,fs);if(lines)break;}
-  if(!lines){fs=9;c.font=`700 ${fs}px Cairo`;lines=wrap(c,t,w);}
-  c.font=`700 ${fs}px Cairo`;
-  const lh=fs*1.3,top=y+h/2-(lines.length*lh)/2+lh/2;
-  lines.forEach((l,i)=>c.fillText(l,x+w/2,top+i*lh));
+  if(!words.length)return null;
+  for(let fs=Math.floor(cap);fs>=9;fs--){
+    c.font=`700 ${fs}px Cairo`;
+    const lh=fs*1.25;
+    const ww=words.map(w=>c.measureText(w).width);
+    const sp=c.measureText(' ').width;
+    const avail=(top,li)=>{
+      const ya=top+li*lh,yb=ya+lh;
+      let L=-1e9,R=1e9;
+      for(const yy of[ya+lh*0.15,(ya+yb)/2,yb-lh*0.15]){
+        const r=getRun(yy);
+        if(!r)return null;
+        L=Math.max(L,r[0]);R=Math.min(R,r[1]);
+      }
+      const w=(R-L)*0.9;
+      return w>0?{w,cx:(L+R)/2}:null;
+    };
+    const wrapN=(n,f)=>{
+      const top=cy-n*lh/2;
+      const lines=[];let cur=[],curW=0,li=0;
+      let av=avail(top,0);
+      if(!av)return null;
+      for(let k=0;k<words.length;k++){
+        const add=cur.length?curW+sp+ww[k]:ww[k];
+        if(add<=av.w*f){cur.push(words[k]);curW=add;}
+        else{
+          if(!cur.length)return null;
+          lines.push(cur.join(' '));
+          li++;
+          if(li>=n)return null;
+          av=avail(top,li);
+          if(!av||ww[k]>av.w*f)return null;
+          cur=[words[k]];curW=ww[k];
+        }
+      }
+      lines.push(cur.join(' '));
+      return lines;
+    };
+    for(let n=1;n<=words.length;n++){
+      let lines=wrapN(n,1);
+      if(!lines)continue;
+      const m=lines.length;
+      // موازنة طول السطور
+      for(let f=0.95;f>=0.6;f-=0.05){
+        const t2=wrapN(m,f);
+        if(t2&&t2.length===m)lines=t2;else break;
+      }
+      const top=cy-m*lh/2,res=[];
+      for(let li=0;li<m;li++){
+        const av=avail(top,li);
+        res.push({s:lines[li],x:av?av.cx:0,y:top+li*lh+lh/2});
+      }
+      return{fs,lines:res};
+    }
+  }
+  return null;
 }
 
 function render(){
   const cv=$('cv'),c=cv.getContext('2d'),W=cv.width,H=cv.height;
   c.putImageData(base,0,0);
+  const items=[];
   bubbles.forEach(b=>{
     if(!b.box||b.box.length<4)return;
-    const x1=b.box[1]/1000*W,x2=b.box[3]/1000*W,y1=b.box[0]/1000*H,y2=b.box[2]/1000*H;
-    const bg=eraseText(c,x1,y1,x2,y2);
-    const w=x2-x1,h=y2-y1;
-    const ex=w*0.06,ey=h*0.06;
-    const lum=bg.r*.3+bg.g*.59+bg.b*.11;
-    drawText(c,b.ar||'',x1-ex,y1-ey,w+ex*2,h+ey*2,lum<110?'#fff':'#111');
+    let y1=b.box[0]/1000*H,x1=b.box[1]/1000*W,y2=b.box[2]/1000*H,x2=b.box[3]/1000*W;
+    if(x2<x1){const t=x1;x1=x2;x2=t;}
+    if(y2<y1){const t=y1;y1=y2;y2=t;}
+    x1=Math.max(0,x1);y1=Math.max(0,y1);x2=Math.min(W,x2);y2=Math.min(H,y2);
+    if(x2-x1<3||y2-y1<3)return;
+    const res=cleanBubble(c,x1,y1,x2,y2)||cleanArt(c,x1,y1,x2,y2);
+    items.push({b,x1,y1,x2,y2,res});
+  });
+  items.forEach(it=>{
+    const{b,x1,y1,x2,y2,res}=it;
+    const cx=(x1+x2)/2,cy=(y1+y2)/2;
+    const nl=Math.max(1,Math.round(Number(b.lines)||1));
+    const cap=Math.max(10,Math.min((y2-y1)/nl*1.05,W*0.05));
+    const bgc=res.bg;
+    let color=lum(bgc[0],bgc[1],bgc[2])<110?'#fff':'#111';
+    if(res.ink&&Math.abs(lum(res.ink[0],res.ink[1],res.ink[2])-lum(bgc[0],bgc[1],bgc[2]))>80){
+      color=`rgb(${res.ink[0]},${res.ink[1]},${res.ink[2]})`;
+    }
+    c.fillStyle=color;c.direction='rtl';c.textAlign='center';c.textBaseline='middle';
+    const txt=b.ar||'';
+    if(!txt)return;
+    const lay=layout(c,txt,res.getRun,cy,cap);
+    if(lay){
+      c.font=`700 ${lay.fs}px Cairo`;
+      lay.lines.forEach(l=>c.fillText(l.s,l.x,l.y));
+    }else{
+      c.font='700 9px Cairo';
+      c.fillText(txt,cx,cy);
+    }
   });
   $('save').style.display='block';
 }
