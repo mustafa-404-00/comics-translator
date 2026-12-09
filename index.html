@@ -44,9 +44,10 @@ function draw0(){
 }
 
 const PROMPT=`This is a comic page. Detect the source language automatically.
-Find every text in speech bubbles, thought bubbles and caption boxes (skip sound effects drawn as art).
-Return a JSON array. Each item: {"box":[ymin,xmin,ymax,xmax] (0-1000, covering only the text), "text":"original", "ar":"professional natural Arabic translation in simplified Modern Standard Arabic, matching each character's tone, concise enough to fit the bubble"}.
-Use the whole page as context for the translation.`;
+Find every text in speech bubbles, thought bubbles and caption boxes. Skip big sound effects that are drawn as part of the artwork.
+Return a JSON array. Each item: {"box":[ymin,xmin,ymax,xmax], "text":"original text", "ar":"Arabic translation"}.
+Rules for box: coordinates are 0-1000 relative to the image, and the box must TIGHTLY cover only the letters of the text, not the bubble outline, not the bubble tail.
+Rules for ar: professional, natural Arabic in simplified Modern Standard Arabic, matching each character's tone, using the whole page as context, and kept about as short as the original so it fits the bubble. Do not add diacritics.`;
 
 $('go').onclick=async()=>{
   const key=$('key').value.trim();
@@ -76,51 +77,119 @@ $('go').onclick=async()=>{
   }catch(e){$('log').textContent='خطأ: '+e.message;}
 };
 
-function sample(x,y,w,h){
+/* مسح حروف النص فقط وترك لون الفقاعة وحدودها */
+function eraseText(c,x1,y1,x2,y2){
   const W=base.width,H=base.height,d=base.data;
-  let r=0,g=0,b=0,n=0;
-  const pt=(px,py)=>{
-    px=Math.max(0,Math.min(W-1,Math.round(px)));
-    py=Math.max(0,Math.min(H-1,Math.round(py)));
-    const i=(py*W+px)*4;r+=d[i];g+=d[i+1];b+=d[i+2];n++;
-  };
-  for(let i=0;i<=20;i++){const t=i/20;pt(x+t*w,y);pt(x+t*w,y+h);pt(x,y+t*h);pt(x+w,y+t*h);}
-  r=r/n|0;g=g/n|0;b=b/n|0;
-  return{css:`rgb(${r},${g},${b})`,dark:(r*.3+g*.59+b*.11)<110};
+  const pad=Math.max(6,Math.round(W*0.008));
+  const rx=Math.max(0,Math.floor(x1-pad)),ry=Math.max(0,Math.floor(y1-pad));
+  const rx2=Math.min(W,Math.ceil(x2+pad)),ry2=Math.min(H,Math.ceil(y2+pad));
+  const rw=rx2-rx,rh=ry2-ry;
+  if(rw<4||rh<4)return{r:255,g:255,b:255};
+
+  // لون الفقاعة = اللون الأكثر تكرارا داخل المنطقة
+  const bins=new Map();
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    const i=((ry+y)*W+rx+x)*4;
+    const k=(d[i]>>4)*256+(d[i+1]>>4)*16+(d[i+2]>>4);
+    let o=bins.get(k);
+    if(!o){o={n:0,r:0,g:0,b:0};bins.set(k,o);}
+    o.n++;o.r+=d[i];o.g+=d[i+1];o.b+=d[i+2];
+  }
+  let best=null;
+  bins.forEach(o=>{if(!best||o.n>best.n)best=o;});
+  const br=best.r/best.n|0,bg=best.g/best.n|0,bb=best.b/best.n|0;
+
+  // البكسلات المختلفة عن لون الفقاعة
+  const mask=new Uint8Array(rw*rh);
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    const i=((ry+y)*W+rx+x)*4;
+    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
+    if(dist>70)mask[y*rw+x]=1;
+  }
+
+  // المكونات المتصلة: اللي بتلمس حافة المنطقة (حدود الفقاعة) نسيبها، والباقي هو الحروف
+  const lab=new Int32Array(rw*rh);
+  const erase=new Uint8Array(rw*rh);
+  const keep=new Uint8Array(rw*rh);
+  let id=0;
+  for(let s=0;s<rw*rh;s++){
+    if(!mask[s]||lab[s])continue;
+    id++;
+    const stack=[s];lab[s]=id;
+    const pix=[];let touch=false;
+    while(stack.length){
+      const p=stack.pop();pix.push(p);
+      const x=p%rw,y=(p-x)/rw;
+      if(x===0||y===0||x===rw-1||y===rh-1)touch=true;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+        const nx=x+dx,ny=y+dy;
+        if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
+        const q=ny*rw+nx;
+        if(mask[q]&&!lab[q]){lab[q]=id;stack.push(q);}
+      }
+    }
+    pix.forEach(p=>{if(touch)keep[p]=1;else erase[p]=1;});
+  }
+
+  // توسيع بسيط لمسح الحواف الناعمة للحروف
+  const fin=new Uint8Array(rw*rh);
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    if(!erase[y*rw+x])continue;
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+      const nx=x+dx,ny=y+dy;
+      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
+      const q=ny*rw+nx;
+      if(!keep[q])fin[q]=1;
+    }
+  }
+
+  const out=c.getImageData(rx,ry,rw,rh);
+  for(let p=0;p<rw*rh;p++){
+    if(fin[p]){out.data[p*4]=br;out.data[p*4+1]=bg;out.data[p*4+2]=bb;out.data[p*4+3]=255;}
+  }
+  c.putImageData(out,rx,ry);
+  return{r:br,g:bg,b:bb};
 }
 
 function wrap(c,t,w){
   const lines=[];let cur='';
-  t.split(/\s+/).forEach(wd=>{
+  t.split(/\s+/).filter(Boolean).forEach(wd=>{
     const test=cur?cur+' '+wd:wd;
     if(c.measureText(test).width>w&&cur){lines.push(cur);cur=wd;}else cur=test;
   });
-  lines.push(cur);return lines;
+  if(cur)lines.push(cur);
+  return lines;
+}
+
+function fits(c,t,w,h,fs){
+  c.font=`700 ${fs}px Cairo`;
+  const words=t.split(/\s+/).filter(Boolean);
+  for(const wd of words){if(c.measureText(wd).width>w)return null;}
+  const lines=wrap(c,t,w);
+  return lines.length*fs*1.3<=h?lines:null;
 }
 
 function drawText(c,t,x,y,w,h,col){
   c.fillStyle=col;c.direction='rtl';c.textAlign='center';c.textBaseline='middle';
-  let fs,lines;
-  for(fs=Math.min(h,60);fs>10;fs-=2){
-    c.font=`700 ${fs}px Cairo`;
-    lines=wrap(c,t,w);
-    if(lines.length*fs*1.25<=h)break;
-  }
+  let fs=Math.min(64,Math.floor(h)),lines=null;
+  for(;fs>=9;fs-=1){lines=fits(c,t,w,h,fs);if(lines)break;}
+  if(!lines){fs=9;c.font=`700 ${fs}px Cairo`;lines=wrap(c,t,w);}
   c.font=`700 ${fs}px Cairo`;
-  lines=wrap(c,t,w);
-  const top=y+h/2-lines.length*fs*1.25/2+fs*.625;
-  lines.forEach((l,i)=>c.fillText(l,x+w/2,top+i*fs*1.25));
+  const lh=fs*1.3,top=y+h/2-(lines.length*lh)/2+lh/2;
+  lines.forEach((l,i)=>c.fillText(l,x+w/2,top+i*lh));
 }
 
 function render(){
   const cv=$('cv'),c=cv.getContext('2d'),W=cv.width,H=cv.height;
   c.putImageData(base,0,0);
   bubbles.forEach(b=>{
-    let[y1,x1,y2,x2]=b.box;const p=4;
-    x1=x1/1000*W-p;x2=x2/1000*W+p;y1=y1/1000*H-p;y2=y2/1000*H+p;
-    const w=x2-x1,h=y2-y1,bg=sample(x1,y1,w,h);
-    c.fillStyle=bg.css;c.fillRect(x1,y1,w,h);
-    drawText(c,b.ar||'',x1,y1,w,h,bg.dark?'#fff':'#000');
+    if(!b.box||b.box.length<4)return;
+    const x1=b.box[1]/1000*W,x2=b.box[3]/1000*W,y1=b.box[0]/1000*H,y2=b.box[2]/1000*H;
+    const bg=eraseText(c,x1,y1,x2,y2);
+    const w=x2-x1,h=y2-y1;
+    const ex=w*0.06,ey=h*0.06;
+    const lum=bg.r*.3+bg.g*.59+bg.b*.11;
+    drawText(c,b.ar||'',x1-ex,y1-ey,w+ex*2,h+ey*2,lum<110?'#fff':'#111');
   });
   $('save').style.display='block';
 }
