@@ -40,10 +40,10 @@ body.hasdock{padding-bottom:96px}
 .top{display:flex;align-items:center;gap:14px;padding:10px 2px 16px}
 .logo{
   width:58px;height:58px;flex:none;border-radius:17px;display:grid;place-items:center;
-  background:linear-gradient(145deg,#ffd166,var(--acc) 45%,var(--acc2));
-  box-shadow:0 12px 28px rgba(240,140,30,.35),inset 0 1px 0 rgba(255,255,255,.55);
+  background:#101c38;overflow:hidden;
+  box-shadow:0 12px 28px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.10);
 }
-.logo svg{width:34px;height:34px;display:block}
+.logo img{width:100%;height:100%;display:block;object-fit:cover}
 .top h1{margin:0;font-size:27px;font-weight:900;line-height:1.15;letter-spacing:-.2px}
 .top p{margin:2px 0 0;color:var(--mut);font-size:13.5px}
 .badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
@@ -186,9 +186,7 @@ canvas{width:100%;display:block;background:#fff}
 <body>
 <div class="app">
 <div class="top">
-  <div class="logo" aria-hidden="true">
-    <svg viewBox="0 0 48 48" fill="none"><path d="M8 7h32a4 4 0 0 1 4 4v19a4 4 0 0 1-4 4H22l-9 8v-8H8a4 4 0 0 1-4-4V11a4 4 0 0 1 4-4Z" fill="#201304"/><text x="24" y="27" text-anchor="middle" font-family="Cairo,sans-serif" font-size="17" font-weight="900" fill="#ffd166">ع</text></svg>
-  </div>
+  <div class="logo" aria-hidden="true"><img src="icon.svg" alt=""></div>
   <div>
     <h1>مترجم الكوميكس</h1>
     <p>ترجمة عربية احترافية لصفحات الكوميكس، مع تعديل يدوي كامل</p>
