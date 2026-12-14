@@ -89,6 +89,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);flex:none}
 input[type=color]{width:46px;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:2px}
 input[type=range]{width:100%;accent-color:var(--acc)}
 textarea{resize:vertical}
+textarea.keys{-webkit-text-security:disc;direction:ltr;text-align:left;line-height:1.7}
 button{
   border:1px solid var(--line2);border-radius:12px;padding:10px 14px;font-weight:800;
   cursor:pointer;background:var(--panel3);transition:transform .08s,background .15s,border-color .15s;
@@ -204,8 +205,9 @@ canvas{width:100%;display:block;background:#fff}
 
 <div class="card">
   <h3><span class="num">1</span> الإعدادات</h3>
-  <label for="key">مفتاح Gemini API (بيتحفظ على جهازك بس)</label>
-  <input id="key" type="password" placeholder="الصق المفتاح هنا" autocomplete="off" aria-label="مفتاح Gemini API">
+  <label for="key">مفاتيح Gemini API (بتتحفظ على جهازك بس)</label>
+  <textarea id="key" class="keys" rows="3" placeholder="الصق كل مفتاح في سطر لوحده" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="مفاتيح Gemini API، كل مفتاح في سطر"></textarea>
+  <small class="m">ممكن تضيف كذا مفتاح، كل مفتاح في سطر. لو مفتاح وصل لحده، الأداة هتنتقل تلقائيًا للمفتاح اللي بعده. مفاتيح نفس مشروع Google غالبًا بتشارك نفس حد الاستخدام، فالتبديل بينها ممكن ما يفرقش.</small>
   <div class="row">
     <div>
       <label for="tgt">الترجمة إلى</label>
@@ -342,6 +344,11 @@ let tool=null,drag=null,CURF=null,zoomI=0;
 let storyNames={};
 let fileTok=0,legacySig='';
 let apiCtl=null;
+let apiKeys=[],apiKeyIndex=0;
+const apiKeyCooldown=new Map(); // رقم المفتاح -> وقت انتهاء الانتظار المؤقت
+const API_KEY_QUOTA_COOLDOWN_MS=10*60*1000;
+const API_KEY_INVALID_COOLDOWN_MS=60*60*1000;
+const API_KEY_SERVER_COOLDOWN_MS=2*60*1000;
 function setBusy(v){
   busy=v;
   document.querySelectorAll('#setupBox input,#setupBox select,#setupBox textarea,#setupBox button').forEach(el=>{el.disabled=v;});
@@ -358,6 +365,57 @@ function safeSet(k,v){
     if(!storageWarned){storageWarned=true;const el=$('log2');if(el){el.className='info err';el.textContent='مساحة حفظ المتصفح مليانة أو محظورة، فالتقدم والإعدادات ممكن ما يتحفظوش.';}}
     return false;
   }
+}
+
+function parseApiKeys(raw){
+  const out=[],seen=new Set();
+  String(raw||'').split(/[\s,;]+/).forEach(part=>{
+    const key=part.trim();
+    if(key&&!seen.has(key)){seen.add(key);out.push(key);}
+  });
+  return out;
+}
+function syncApiKeysFromInput(){
+  const parsed=parseApiKeys($('key').value);
+  if(parsed.join('\n')!==apiKeys.join('\n')){
+    apiKeys=parsed;apiKeyIndex=0;apiKeyCooldown.clear();
+  }
+  $('key').value=apiKeys.join('\n');
+  safeSet('ks',apiKeys.join('\n'));
+  safeSet('k',apiKeys[0]||''); // توافق مع النسخ القديمة
+  return apiKeys;
+}
+function resetApiKeyRotation(){
+  syncApiKeysFromInput();
+  apiKeyIndex=0;apiKeyCooldown.clear();
+}
+function availableApiKey(){
+  const now=Date.now();
+  for(let n=0;n<apiKeys.length;n++){
+    const index=(apiKeyIndex+n)%apiKeys.length;
+    if((apiKeyCooldown.get(index)||0)<=now){
+      apiKeyIndex=index;
+      return{key:apiKeys[index],index};
+    }
+  }
+  return null;
+}
+function hasAvailableApiKeyExcept(index){
+  const now=Date.now();
+  return apiKeys.some((_,i)=>i!==index&&(apiKeyCooldown.get(i)||0)<=now);
+}
+function coolDownApiKey(index,ms){
+  apiKeyCooldown.set(index,Date.now()+ms);
+  if(apiKeys.length>1)apiKeyIndex=(index+1)%apiKeys.length;
+}
+function redactApiKeys(text){
+  let out=String(text||'');
+  apiKeys.forEach(key=>{if(key)out=out.split(key).join('[مفتاح مخفي]');});
+  return out;
+}
+function isApiKeyError(status,message){
+  if(status===401||status===403)return true;
+  return status===400&&/api[_ -]?key|API_KEY_INVALID|invalid.*key|key.*invalid|permission denied|unauthenticated/i.test(message||'');
 }
 
 /* ---------- القاموس ---------- */
@@ -574,7 +632,8 @@ function hideViewer(){
 }
 
 /* ---------- إعدادات عامة ---------- */
-$('key').value=safeGet('k')||'';
+$('key').value=parseApiKeys(safeGet('ks')||safeGet('k')||'').join('\n');
+apiKeys=parseApiKeys($('key').value);
 $('tgt').value=safeGet('tgt')||'ar';
 $('qual').value=safeGet('qual')||'2200';
 $('model').value=safeGet('model')||'gemini-3.8-flash';
@@ -937,11 +996,17 @@ function parseJSON(raw){
     throw new Error('رد غير مفهوم من الخدمة');
   }
 }
-async function askGemini(key,prompt,b64,schema){
+async function askGemini(prompt,b64,schema){
   const url='https://generativelanguage.googleapis.com/v1beta/models/'+MODEL()+':generateContent';
+  if(!apiKeys.length)syncApiKeysFromInput();
+  if(!apiKeys.length)throw new Error('ادخل مفتاح Gemini واحد على الأقل');
   let useSchema=schema||null,timeoutRetries=0,parseRetries=0;
-  for(let a=0;a<6;a++){
+  let lastReason='',serverFailures=0,serverKeyIndex=-1;
+  const maxAttempts=Math.min(24,Math.max(6,apiKeys.length*4+2));
+  for(let a=0;a<maxAttempts;a++){
     if(stopFlag)throw new Error('تم الإيقاف');
+    const entry=availableApiKey();
+    if(!entry)break;
     let r,j;
     const parts=[{text:prompt}];
     if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
@@ -954,7 +1019,7 @@ async function askGemini(key,prompt,b64,schema){
       try{
         r=await fetch(url,{
           method:'POST',
-          headers:{'Content-Type':'application/json','x-goog-api-key':key},
+          headers:{'Content-Type':'application/json','x-goog-api-key':entry.key},
           body:JSON.stringify({contents:[{parts}],generationConfig}),
           signal:ctl?ctl.signal:undefined
         });
@@ -963,6 +1028,7 @@ async function askGemini(key,prompt,b64,schema){
     }catch(e){
       if(stopFlag)throw new Error('تم الإيقاف');
       if(e&&e.name==='AbortError'&&++timeoutRetries>2)throw new Error('الخدمة أخدت وقت طويل قوي، جرب تاني أو اختار نموذج أسرع.');
+      lastReason='network';
       $('log').textContent='مشكلة اتصال، إعادة المحاولة...';
       await sleep(5000*(a+1));continue;
     }
@@ -983,17 +1049,56 @@ async function askGemini(key,prompt,b64,schema){
         throw e;
       }
     }
-    if(r.status===400&&useSchema&&/schema|responseMimeType|responseSchema/i.test((j.error&&j.error.message)||'')){
+    const apiMessage=redactApiKeys((j.error&&j.error.message)||'');
+    if(r.status===400&&useSchema&&/schema|responseMimeType|responseSchema/i.test(apiMessage)){
       // بعض النماذج أو الإصدارات قد لا تقبل المخطط؛ نعيد المحاولة مرة بدونه
       useSchema=null;continue;
     }
-    if(r.status===429||r.status>=500){
-      $('log').textContent='الخدمة مشغولة، إعادة المحاولة بعد شوية...';
-      await sleep(15000*(a+1));
+    if(r.status===429){
+      lastReason='quota';
+      const hasNext=hasAvailableApiKeyExcept(entry.index);
+      coolDownApiKey(entry.index,API_KEY_QUOTA_COOLDOWN_MS);
+      if(hasNext){
+        const next=availableApiKey();
+        $('log').textContent='المفتاح '+(entry.index+1)+' وصل لحد الاستخدام، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
+        await sleep(800);
+      }
       continue;
     }
-    throw new Error(String((j.error&&j.error.message)||('خطأ '+r.status)).slice(0,300));
+    if(isApiKeyError(r.status,apiMessage)){
+      lastReason='invalid';
+      const hasNext=hasAvailableApiKeyExcept(entry.index);
+      coolDownApiKey(entry.index,API_KEY_INVALID_COOLDOWN_MS);
+      if(hasNext){
+        const next=availableApiKey();
+        $('log').textContent='المفتاح '+(entry.index+1)+' مش شغال أو مش مسموح له، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
+        await sleep(500);
+        continue;
+      }
+      break;
+    }
+    if(r.status>=500){
+      lastReason='server';
+      if(serverKeyIndex!==entry.index){serverKeyIndex=entry.index;serverFailures=0;}
+      serverFailures++;
+      const hasNext=hasAvailableApiKeyExcept(entry.index);
+      if(serverFailures>=2&&hasNext){
+        coolDownApiKey(entry.index,API_KEY_SERVER_COOLDOWN_MS);
+        const next=availableApiKey();
+        $('log').textContent='خدمة Gemini مضغوطة على المفتاح '+(entry.index+1)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
+        serverKeyIndex=-1;serverFailures=0;
+        await sleep(1000);
+      }else{
+        $('log').textContent='خدمة Gemini مضغوطة دلوقتي، إعادة المحاولة بعد شوية...';
+        await sleep(10000*Math.min(serverFailures,3));
+      }
+      continue;
+    }
+    throw new Error((apiMessage||('خطأ '+r.status)).slice(0,300));
   }
+  if(lastReason==='quota')throw new Error('كل مفاتيح Gemini وصلت لحد الاستخدام الحالي. استنى شوية، أو غيّر النموذج لنموذج أخف، أو ضيف مفتاح من مشروع له حد مستقل.');
+  if(lastReason==='invalid')throw new Error('كل مفاتيح Gemini المدخلة مش شغالة أو مش مسموح لها. راجع المفاتيح وصلاحيات المشروع.');
+  if(lastReason==='server')throw new Error('خدمة Gemini مضغوطة دلوقتي على كل المحاولات. استنى شوية وجرب تاني، أو غيّر النموذج.');
   throw new Error('الخدمة مشغولة، جرب بعد شوية.');
 }
 
@@ -1064,17 +1169,17 @@ function prevContext(s){
     .map(b=>({speaker:b.speaker||'',text:b.text,tr:b.tr||''}));
 }
 
-async function translateOne(s,key){
+async function translateOne(s){
   const blob=await getPageBlob(s.no-1,true);
   const prev=prevContext(s);
-  const arr=await askGemini(key,buildPrompt(s.no,src.n,prev),await blobToB64(blob),PAGE_SCHEMA);
+  const arr=await askGemini(buildPrompt(s.no,src.n,prev),await blobToB64(blob),PAGE_SCHEMA);
   if(arr&&!Array.isArray(arr))saveStoryNames(arr.new_names);
   const items=cleanItems(Array.isArray(arr)?arr:(arr&&arr.items)||[]);
   const polishItems=items.filter(b=>!['logo','credit'].includes(b.kind)&&b.tr);
   if($('tmode').value==='best'&&polishItems.length){
     try{
       $('log').textContent='مراجعة ترجمة صفحة '+s.no+'...';
-      const polished=await askGemini(key,buildPolishPrompt(polishItems,prev),null,POLISH_SCHEMA);
+      const polished=await askGemini(buildPolishPrompt(polishItems,prev),null,POLISH_SCHEMA);
       const polishedItems=Array.isArray(polished)?polished:(polished&&polished.items)||[];
       if(polished&&!Array.isArray(polished))saveStoryNames(polished.new_names);
       polishedItems.forEach(p=>{
@@ -1099,13 +1204,13 @@ function setBar(){
 }
 
 async function runTranslate(list){
-  const key=$('key').value.trim();
+  resetApiKeyRotation();
   setBusy(true);stopFlag=false;
-  try{await runTranslateInner(list,key);}
+  try{await runTranslateInner(list);}
   catch(e){$('log').textContent='خطأ: '+e.message;}
   finally{setBusy(false);$('go').disabled=false;$('stop').style.display='none';stopFlag=false;}
 }
-async function runTranslateInner(list,key){
+async function runTranslateInner(list){
   $('go').disabled=true;$('retryAll').style.display='none';
   $('prog').style.display='block';$('stop').style.display='';
   setFam();
@@ -1118,7 +1223,7 @@ async function runTranslateInner(list,key){
     if(stopFlag)break;
     k++;
     $('log').textContent='ترجمة صفحة '+s.no+' ('+k+' من '+list.length+')';
-    try{await translateOne(s,key);s.status='done';s.err=null;}
+    try{await translateOne(s);s.status='done';s.err=null;}
     catch(e){
       if(stopFlag)break;
       s.status='error';s.err=e.message;failed++;
@@ -1144,10 +1249,9 @@ function getRange(){
   return[a,z];
 }
 function checkReady(){
-  const key=$('key').value.trim();
-  if(!key){$('log2').className='info err';$('log2').textContent='ادخل مفتاح Gemini الأول';return false;}
+  const keys=syncApiKeysFromInput();
+  if(!keys.length){$('log2').className='info err';$('log2').textContent='ادخل مفتاح Gemini واحد على الأقل';return false;}
   if(!src){$('log2').className='info err';$('log2').textContent='اختار ملف الأول';return false;}
-  safeSet('k',key);
   $('log2').textContent='';
   return true;
 }
@@ -2098,12 +2202,13 @@ $('pgs').onchange=async()=>{
 $('retry').onclick=async()=>{
   if(busy||!pages.length||!checkReady())return;
   const s=pages[cur];
+  resetApiKeyRotation();
   setBusy(true);stopFlag=false;
   $('prog').style.display='block';
   try{
     $('log').textContent='جاري ترجمة صفحة '+s.no+'...';
     const keep=snapState(s);
-    await translateOne(s,$('key').value.trim());
+    await translateOne(s);
     s.undo=s.undo||[];s.undo.push(keep);s.redo=[];
     s.status='done';s.err=null;
     $('log').textContent='✅ تمت';
