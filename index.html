@@ -3,85 +3,201 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0e1014">
+<meta name="theme-color" content="#0b0f16">
+<meta name="description" content="مترجم كوميكس احترافي: ترجمة عربية بفصحى مبسطة، قلب الصفحات للقراءة من اليمين لليسار، تعديل يدوي وتصدير PDF وCBZ.">
 <title>مترجم الكوميكس</title>
-<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Lalezar&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <style>
-:root{--bg:#0e1014;--card:#171a21;--card2:#212632;--line:#2c3240;--tx:#eef0f4;--mut:#98a2b3;--acc:#f5a623;--acc2:#f5871f;--ok:#3ecf8e;--err:#ff6b6b}
+:root{
+  --bg:#0b0f16;--panel:#121926;--panel2:#182233;--panel3:#1e2a3f;
+  --line:#26334a;--line2:#33455f;--tx:#f2f5fa;--mut:#9fb0c6;--mut2:#71839c;
+  --acc:#f6b73c;--acc2:#f08c1e;--acc-ink:#201304;
+  --ok:#3ecf8e;--err:#ff7a7a;--radius:18px;
+  --shadow:0 18px 45px rgba(0,0,0,.38),0 2px 10px rgba(0,0,0,.25);
+}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html{-webkit-text-size-adjust:100%}
-body{font-family:Cairo,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--tx);line-height:1.5}
-body.hasdock{padding-bottom:84px}
-.app{max-width:780px;margin:0 auto;padding:10px 12px 30px}
-.top{display:flex;align-items:center;gap:10px;padding:8px 2px 10px}
-.logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#ffb938,#f5871f);display:flex;align-items:center;justify-content:center;font-size:22px}
-.top h1{margin:0;font-size:20px;line-height:1.2}
-.top p{margin:0;color:var(--mut);font-size:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0}
-.card h3{margin:0 0 10px;font-size:15px;display:flex;gap:8px;align-items:center}
-.num{background:var(--acc);color:#111;border-radius:50%;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:12px}
-label{display:block;font-size:12px;color:var(--mut);margin:8px 0 3px}
-input,select,textarea,button{font:inherit;color:var(--tx)}
-input[type=text],input[type=password],input[type=number],select,textarea{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:9px 10px;outline:none}
-input:focus,select:focus,textarea:focus{border-color:var(--acc)}
-input[type=color]{width:46px;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--card2);padding:2px}
-input[type=range]{width:100%;accent-color:var(--acc)}
-textarea{resize:vertical}
-button{border:1px solid var(--line);border-radius:11px;padding:9px 12px;font-weight:700;cursor:pointer;background:var(--card2)}
-button:active{transform:scale(.97)}
-button:disabled{opacity:.35}
-.primary{background:linear-gradient(135deg,#ffb938,var(--acc2));color:#1a1205;border:0;width:100%;font-size:16px;padding:13px}
-.danger{background:#3a1d22;border-color:#6b2a33;color:#ffb3b3}
-.on{background:var(--acc)!important;color:#111!important;border-color:var(--acc)!important}
-.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.row>*{flex:1;min-width:0}
-.row>.fix{flex:none}
-.drop{display:block;border:2px dashed var(--line);border-radius:14px;padding:16px;text-align:center;color:var(--mut);cursor:pointer}
-.drop b{color:var(--tx);display:block;font-size:15px}
-.drop input{display:none}
-.info{font-size:12.5px;color:var(--mut);margin-top:6px}
-.info.ok{color:var(--ok)}
-.info.err{color:var(--err)}
-.bar{height:8px;background:var(--card2);border-radius:99px;overflow:hidden;margin:6px 0}
-.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ffb938,#3ecf8e);transition:width .3s}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{
+  font-family:Cairo,system-ui,-apple-system,"Segoe UI",sans-serif;
+  margin:0;color:var(--tx);line-height:1.55;min-height:100vh;
+  background:
+    radial-gradient(900px 480px at 85% -10%,rgba(246,183,60,.14),transparent 60%),
+    radial-gradient(800px 520px at 0% 0%,rgba(64,120,220,.16),transparent 55%),
+    linear-gradient(180deg,#0d1320 0%,var(--bg) 340px);
+}
+body.hasdock{padding-bottom:96px}
+.app{max-width:900px;margin:0 auto;padding:18px 14px 36px}
+
+/* ---------- الهيدر ---------- */
+.top{display:flex;align-items:center;gap:14px;padding:10px 2px 16px}
+.logo{
+  width:58px;height:58px;flex:none;border-radius:17px;display:grid;place-items:center;
+  background:linear-gradient(145deg,#ffd166,var(--acc) 45%,var(--acc2));
+  box-shadow:0 12px 28px rgba(240,140,30,.35),inset 0 1px 0 rgba(255,255,255,.55);
+}
+.logo svg{width:34px;height:34px;display:block}
+.top h1{margin:0;font-size:27px;font-weight:900;line-height:1.15;letter-spacing:-.2px}
+.top p{margin:2px 0 0;color:var(--mut);font-size:13.5px}
+.badges{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.badge{
+  font-size:11px;font-weight:700;color:#ffd98a;background:rgba(246,183,60,.10);
+  border:1px solid rgba(246,183,60,.28);padding:2px 9px;border-radius:99px;
+}
+.badge.blue{color:#a9c8ff;background:rgba(90,140,240,.10);border-color:rgba(90,140,240,.30)}
+
+/* ---------- الكروت والخطوات ---------- */
+.card{
+  background:linear-gradient(180deg,rgba(255,255,255,.025),transparent 40%),var(--panel);
+  border:1px solid var(--line);border-radius:var(--radius);
+  padding:18px;margin:12px 0;box-shadow:var(--shadow);
+}
+.card h3{margin:0 0 12px;font-size:16px;font-weight:800;display:flex;gap:10px;align-items:center}
+.num{
+  background:linear-gradient(145deg,#ffd166,var(--acc2));color:var(--acc-ink);
+  border-radius:9px;width:26px;height:26px;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:13px;font-weight:900;box-shadow:0 6px 16px rgba(240,140,30,.30);
+}
+.setup>summary{
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  padding:14px 18px;color:var(--tx);font-weight:800;box-shadow:var(--shadow);
+}
 details>summary{cursor:pointer;font-weight:700;color:var(--acc);list-style:none}
 details>summary::-webkit-details-marker{display:none}
-details>summary::before{content:"▸ ";color:var(--mut)}
+details>summary::before{content:"▸ ";color:var(--mut2)}
 details[open]>summary::before{content:"▾ "}
-.setup>summary{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;color:var(--tx)}
+
+/* ---------- الحقول والأزرار ---------- */
+label{display:block;font-size:12.5px;font-weight:700;color:var(--mut);margin:12px 0 5px}
+input,select,textarea,button{font:inherit;color:var(--tx)}
+input[type=text],input[type=password],input[type=number],select,textarea{
+  width:100%;background:var(--panel2);border:1px solid var(--line);
+  border-radius:12px;padding:11px 12px;outline:none;transition:border-color .15s,box-shadow .15s;
+}
+input:focus,select:focus,textarea:focus{
+  border-color:var(--acc);box-shadow:0 0 0 3px rgba(246,183,60,.18);
+}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);flex:none}
+input[type=color]{width:46px;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--panel2);padding:2px}
+input[type=range]{width:100%;accent-color:var(--acc)}
+textarea{resize:vertical}
+button{
+  border:1px solid var(--line2);border-radius:12px;padding:10px 14px;font-weight:800;
+  cursor:pointer;background:var(--panel3);transition:transform .08s,background .15s,border-color .15s;
+}
+button:hover{border-color:var(--acc)}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.35;cursor:default}
+.primary{
+  background:linear-gradient(145deg,#ffd166,var(--acc) 45%,var(--acc2));
+  color:var(--acc-ink);border:0;width:100%;font-size:17px;font-weight:900;padding:15px;
+  box-shadow:0 14px 30px rgba(240,140,30,.32),inset 0 1px 0 rgba(255,255,255,.5);
+}
+.danger{background:#3a1d22;border-color:#6b2a33;color:#ffb3b3}
+.on{background:var(--acc)!important;color:var(--acc-ink)!important;border-color:var(--acc)!important}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.row>*{flex:1;min-width:0}
+.row>.fix{flex:none}
+.check{display:flex;gap:9px;align-items:center;color:var(--tx);font-size:13.5px;cursor:pointer}
+small.m{color:var(--mut2);font-size:12px;display:block;margin-top:3px}
+
+/* ---------- اختيار الملف والتقدم ---------- */
+.drop{
+  display:block;border:2px dashed var(--line2);border-radius:16px;padding:26px 16px;
+  text-align:center;color:var(--mut);cursor:pointer;background:rgba(255,255,255,.015);
+  transition:border-color .15s,background .15s;
+}
+.drop:hover{border-color:var(--acc);background:rgba(246,183,60,.05)}
+.drop b{color:var(--tx);display:block;font-size:16px;margin-bottom:2px}
+.drop input{display:none}
+.info{font-size:13px;color:var(--mut);margin-top:8px}
+.info.ok{color:var(--ok)}
+.info.err{color:var(--err)}
+.bar{height:10px;background:var(--panel2);border:1px solid var(--line);border-radius:99px;overflow:hidden;margin:8px 0}
+.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--ok));transition:width .3s;border-radius:99px}
 #gloss{direction:ltr;text-align:left;font-size:12.5px;font-family:ui-monospace,monospace;white-space:pre}
-.sticky{position:sticky;top:0;z-index:20;background:rgba(14,16,20,.96);backdrop-filter:blur(6px);padding:8px 0 6px;border-bottom:1px solid var(--line)}
-.chip{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;background:var(--card2)}
+
+/* ---------- العارض ---------- */
+.sticky{
+  position:sticky;top:0;z-index:20;padding:10px 0 8px;
+  background:rgba(11,15,22,.88);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);
+}
+.chip{display:inline-block;padding:3px 11px;border-radius:99px;font-size:12px;font-weight:700;background:var(--panel3);border:1px solid var(--line)}
 .chip.ok{color:var(--ok)}.chip.err{color:var(--err)}.chip.todo{color:var(--mut)}
-#hint{color:#ffd37a;font-size:12.5px;min-height:18px;margin:4px 0}
-#wrap{position:relative;margin:6px 0;overflow-x:auto;border-radius:10px}
+#hint{color:#ffd98a;font-size:13px;min-height:20px;margin:6px 0}
+#wrap{
+  position:relative;margin:8px 0;overflow-x:auto;border-radius:14px;
+  border:1px solid var(--line2);box-shadow:var(--shadow);background:#fff;
+}
 canvas{width:100%;display:block;background:#fff}
 #sel{position:absolute;border:2px dashed #e11;background:rgba(255,0,0,.18);display:none;pointer-events:none}
-.sec{margin:16px 0 6px;font-size:15px}
-.item{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;margin:10px 0}
+.sec{margin:20px 0 6px;font-size:16px;font-weight:900}
+.item{
+  background:var(--panel);border:1px solid var(--line);border-radius:16px;
+  padding:14px;margin:10px 0;box-shadow:0 8px 24px rgba(0,0,0,.25);
+}
 .item.skipped{opacity:.5}
-.orig{font-size:12px;color:var(--mut);margin-bottom:6px;unicode-bidi:plaintext;text-align:start}
-.item textarea{min-height:54px}
-.item .row button,.item .row select{padding:6px 6px;font-size:12.5px}
-.item details{margin-top:8px;background:var(--card2);border-radius:10px;padding:8px}
+.orig{font-size:12.5px;color:var(--mut);margin-bottom:8px;unicode-bidi:plaintext;text-align:start}
+.item textarea{min-height:56px}
+.item .row button,.item .row select{padding:7px 8px;font-size:12.5px}
+.item details{margin-top:10px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px}
 .item details summary{font-size:13px}
-.tag{font-size:11px;background:#000;color:var(--acc);border-radius:6px;padding:1px 6px;margin-inline-end:6px}
+.tag{
+  font-size:11px;font-weight:900;background:var(--acc);color:var(--acc-ink);
+  border-radius:7px;padding:1px 8px;margin-inline-end:7px;
+}
 .mini{font-size:12px;color:var(--mut);margin:6px 0 2px}
-small.m{color:var(--mut)}
-#dock{display:none;position:fixed;left:0;right:0;bottom:0;z-index:40;gap:4px;padding:6px 8px calc(6px + env(safe-area-inset-bottom));background:rgba(18,21,27,.97);backdrop-filter:blur(8px);border-top:1px solid var(--line)}
-#dock button{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:0;padding:6px 2px;border-radius:12px;font-size:11px;line-height:1.25}
+
+/* ---------- شريط الأدوات السفلي ---------- */
+#dock{
+  display:none;position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;
+  width:min(860px,calc(100% - 16px));gap:5px;padding:7px;
+  background:rgba(18,25,38,.92);backdrop-filter:blur(14px);
+  border:1px solid var(--line2);border-radius:20px;box-shadow:var(--shadow);
+}
+#dock button{
+  flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:1px;
+  padding:7px 2px;border-radius:14px;font-size:10.5px;line-height:1.25;
+  background:transparent;border-color:transparent;
+}
+#dock button:hover{background:var(--panel3)}
 #dock button i{font-style:normal;font-size:19px;line-height:1.1}
+
+@media (max-width:560px){
+  .app{padding:12px 10px 30px}
+  .top h1{font-size:23px}
+  .logo{width:50px;height:50px;border-radius:15px}
+  .card{padding:15px}
+  #dock button{font-size:9.5px}
+  #dock button i{font-size:17px}
+}
 </style>
 </head>
 <body>
 <div class="app">
 <div class="top">
-  <div class="logo">🎨</div>
-  <div><h1>مترجم الكوميكس</h1><p>ترجمة تلقائية + تعديل يدوي كامل</p></div>
+  <div class="logo" aria-hidden="true">
+    <svg viewBox="0 0 48 48" fill="none"><path d="M8 7h32a4 4 0 0 1 4 4v19a4 4 0 0 1-4 4H22l-9 8v-8H8a4 4 0 0 1-4-4V11a4 4 0 0 1 4-4Z" fill="#201304"/><text x="24" y="27" text-anchor="middle" font-family="Cairo,sans-serif" font-size="17" font-weight="900" fill="#ffd166">ع</text></svg>
+  </div>
+  <div>
+    <h1>مترجم الكوميكس</h1>
+    <p>ترجمة عربية احترافية لصفحات الكوميكس، مع تعديل يدوي كامل</p>
+    <div class="badges">
+      <span class="badge">فصحى مبسطة</span>
+      <span class="badge blue">قراءة من اليمين لليسار</span>
+      <span class="badge blue">PDF وCBZ</span>
+    </div>
+  </div>
 </div>
 
 <details id="setupBox" class="setup" open>
@@ -128,9 +244,9 @@ small.m{color:var(--mut)}
   </div>
   <label>خط الكتابة الافتراضي</label>
   <select id="dfont"></select>
-  <label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" id="flip" checked style="width:auto"> قلب الصفحة أفقيًا للقراءة العربية من اليمين لليسار</label>
+  <label class="check"><input type="checkbox" id="flip" checked style="width:auto"> قلب الصفحة أفقيًا للقراءة العربية من اليمين لليسار</label>
   <small class="m">بيقلب ترتيب الكادرات والفقاعات زي الطبعات العربية، والنص المترجم نفسه بيظهر مقروء طبيعي.</small>
-  <label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" id="caps" checked style="width:auto"> حروف كبيرة (للإنجليزي والإيطالي)</label>
+  <label class="check"><input type="checkbox" id="caps" checked style="width:auto"> حروف كبيرة (للإنجليزي والإيطالي)</label>
   <details style="margin-top:10px">
     <summary>📖 قاموس الشخصيات</summary>
     <small class="m">كل سطر: English | العربي | Italiano. أي اسم بيظهر بأي لغة بيتكتب بالاسم المعتمد في اللغة المطلوبة. الخلية الفاضية أو (—) معناها مفيش اسم معتمد.</small>
@@ -212,6 +328,7 @@ small.m{color:var(--mut)}
   <button id="tsmart"><i>🧽</i><span>مسح ذكي</span></button>
   <button id="tfull"><i>⬜</i><span>مسح كامل</span></button>
   <button id="ttext"><i>✍️</i><span>نص جديد</span></button>
+  <button id="trestore"><i>🔤</i><span>نص معكوس</span></button>
   <button id="zoom"><i>🔍</i><span>×1</span></button>
 </nav>
 <script>
@@ -446,7 +563,9 @@ Fields:
 - uncertain: true only if any word is hard to read.
 - text: exact transcription of the original, preserving wording, numbers and punctuation. Do not correct or paraphrase it. If a word is partly unreadable, give the most likely reading and set uncertain to true.
 - tr: the ${T} translation, or an empty string for logo, credit and unreplaceable sfx items. ${translationStyle(t,T)}
-Use the whole page as context before translating any bubble, so pronouns, replies and jokes make sense.${contextPrompt(prev)}${glossaryPrompt(T)}`;
+Use the whole page as context before translating any bubble, so pronouns, replies and jokes make sense.
+Final sweep before answering: re-scan the margins and corners, the area under and around the story title, the credits block (writer, artist, inker, letterer, editor, translator), logos, issue codes, signs, shop names, labels, posters and background lettering. Every readable text on the page must appear exactly once in your answer. Never omit readable text: omitted text becomes mirrored and unreadable when the page is flipped for Arabic reading. If you are not translating a text, return it as logo, credit or sfx with an empty tr.
+For the story title, kind must be title and bubble_box must be only the area occupied by the title letters themselves, never the whole decorative splash, cloud or panel behind it.${contextPrompt(prev)}${glossaryPrompt(T)}`;
 }
 const BOX_SCHEMA={type:'ARRAY',items:{type:'INTEGER'}};
 const PAGE_SCHEMA={type:'ARRAY',items:{type:'OBJECT',properties:{
@@ -1030,6 +1149,57 @@ function cleanArt(c,x1,y1,x2,y2){
   };
 }
 
+function cleanTitle(c,x1,y1,x2,y2){
+  // عنوان القصة: نمسح حروف العنوان الأصلي بس، من غير أي مربع أو خلفية
+  // تغطي الرسم اللي وراه. النص العربي بيتركب فوق المحتوى نفسه.
+  const W=base.width,H=base.height,d=base.data;
+  const rx=Math.max(0,Math.floor(x1)),ry=Math.max(0,Math.floor(y1));
+  const rx2=Math.min(W,Math.ceil(x2)),ry2=Math.min(H,Math.ceil(y2));
+  const rw=rx2-rx,rh=ry2-ry;
+  const col=modeColor(rx,ry,rx2,ry2),br=col[0],bg=col[1],bb=col[2];
+  const mask=new Uint8Array(rw*rh);
+  let ir=0,ig=0,ib=0,inn=0;
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    const i=((ry+y)*W+rx+x)*4;
+    const dist=Math.abs(d[i]-br)+Math.abs(d[i+1]-bg)+Math.abs(d[i+2]-bb);
+    if(dist>85){
+      mask[y*rw+x]=1;
+      if(dist>150){ir+=d[i];ig+=d[i+1];ib+=d[i+2];inn++;}
+    }
+  }
+  const ink=inn>6?[ir/inn|0,ig/inn|0,ib/inn|0]:null;
+  const fin=new Uint8Array(rw*rh);
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    if(!mask[y*rw+x])continue;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      const nx=x+dx,ny=y+dy;
+      if(nx<0||ny<0||nx>=rw||ny>=rh)continue;
+      fin[ny*rw+nx]=1;
+    }
+  }
+  const out=c.getImageData(rx,ry,rw,rh);
+  const px=(x,y)=>((ry+y)*W+rx+x)*4;
+  for(let y=0;y<rh;y++)for(let x=0;x<rw;x++){
+    if(!fin[y*rw+x])continue;
+    let sr=0,sg=0,sb=0,sw=0;
+    const add=(nx,ny,dist)=>{const i=px(nx,ny),wt=1/dist;sr+=d[i]*wt;sg+=d[i+1]*wt;sb+=d[i+2]*wt;sw+=wt;};
+    for(let l=x-1,k=1;l>=0;l--,k++){if(!fin[y*rw+l]){add(l,y,k);break;}}
+    for(let r=x+1,k=1;r<rw;r++,k++){if(!fin[y*rw+r]){add(r,y,k);break;}}
+    for(let u=y-1,k=1;u>=0;u--,k++){if(!fin[u*rw+x]){add(x,u,k);break;}}
+    for(let v=y+1,k=1;v<rh;v++,k++){if(!fin[v*rw+x]){add(x,v,k);break;}}
+    const o=(y*rw+x)*4;
+    if(sw>0){out.data[o]=sr/sw;out.data[o+1]=sg/sw;out.data[o+2]=sb/sw;}
+    out.data[o+3]=255;
+  }
+  c.putImageData(out,rx,ry);
+  const ex=(x2-x1)*0.10;
+  return{
+    bg:col,ink,
+    getRun:ya=>(ya>=y1&&ya<=y2)?[x1-ex,x2+ex]:null,
+    expand:ya=>(ya>=y1&&ya<=y2)?[x1-ex*2,x2+ex*2]:null
+  };
+}
+
 function manualRes(x1,y1,x2,y2){
   return{
     bg:modeColor(x1,y1,x2,y2),ink:null,
@@ -1124,6 +1294,14 @@ function bubbleRun(bx,kind){
 function applyErases(c,list,W,H){
   (list||[]).forEach(e=>{
     const b=boxPx(e.box,W,H);
+    if(e.mode==='restore'){
+      if(FLIP()&&origCanvas){
+        const sx=e.box[1]/1000*W,sy=e.box[0]/1000*H;
+        const sw=(e.box[3]-e.box[1])/1000*W,sh=(e.box[2]-e.box[0])/1000*H;
+        if(sw>1&&sh>1)c.drawImage(origCanvas,sx,sy,sw,sh,b.x1,b.y1,b.x2-b.x1,b.y2-b.y1);
+      }
+      return;
+    }
     eraseRect(c,b.x1,b.y1,b.x2,b.y2,e.mode);
   });
 }
@@ -1227,12 +1405,15 @@ function renderBubbles(c,list,W,H,hlIdx){
   const items=[];
   (list||[]).forEach(b=>{
     if(b.skip||!b.box||b.box.length<4)return;
-    if(['logo','credit'].includes(b.kind)||(b.kind==='sfx'&&!b.tr))return;
+    if(!b.tr&&b.kind!=='bubble')return;
     const t=boxPx(b.box,W,H);
     if(t.x2-t.x1<3||t.y2-t.y1<3)return;
-    const bx=b.bubbleBox?boxPx(b.bubbleBox,W,H):null;
+    const isTitle=b.kind==='title';
+    const bx=!isTitle&&b.bubbleBox?boxPx(b.bubbleBox,W,H):null;
     let res;
-    if(b.manual){
+    if(isTitle&&!b.manual){
+      res=cleanTitle(c,t.x1,t.y1,t.x2,t.y2);
+    }else if(b.manual){
       res=manualRes(t.x1,t.y1,t.x2,t.y2);
     }else{
       // نوسّع صندوق الحروف سنة صغيرة عشان أي حرف على الطرف يتمسح،
@@ -1265,7 +1446,7 @@ function renderBubbles(c,list,W,H,hlIdx){
     }
     const bounds=bx
       ?{top:bx.y1+(bx.y2-bx.y1)*0.03,bottom:bx.y2-(bx.y2-bx.y1)*0.03}
-      :{top:t.y1-(t.y2-t.y1)*0.12,bottom:t.y2+(t.y2-t.y1)*0.12};
+      :{top:t.y1-(t.y2-t.y1)*0.10,bottom:t.y2+(t.y2-t.y1)*0.10};
     items.push({b,x1:t.x1,y1:t.y1,x2:t.x2,y2:t.y2,bx,res,run,shapeRun,bounds,txt:finalText(b.tr)});
   });
   const minFs=Math.max(6,Math.round(W*0.0085));
@@ -1318,6 +1499,11 @@ function renderBubbles(c,list,W,H,hlIdx){
     c.fillStyle=color;
     if(lay){
       c.font=fontStr(lay.fs);
+      if(b.kind==='title'&&!b.stroke){
+        c.strokeStyle='rgba(255,252,240,0.88)';
+        c.lineWidth=Math.max(2,lay.fs*0.16);
+        lay.lines.forEach(l=>c.strokeText(l.s,l.x,l.y));
+      }
       if(b.stroke&&b.sw>0){
         c.strokeStyle=b.stroke;c.lineWidth=Math.max(1,lay.fs*b.sw*2);
         lay.lines.forEach(l=>c.strokeText(l.s,l.x,l.y));
@@ -1331,7 +1517,7 @@ function renderBubbles(c,list,W,H,hlIdx){
   });
   setFam();
   if(hlIdx>=0&&list&&list[hlIdx]&&list[hlIdx].box){
-    const b=boxPx(list[hlIdx].bubbleBox||list[hlIdx].box,W,H);
+    const b=boxPx(list[hlIdx].kind==='title'?list[hlIdx].box:(list[hlIdx].bubbleBox||list[hlIdx].box),W,H);
     c.strokeStyle='#e11';c.lineWidth=3;
     c.strokeRect(b.x1-4,b.y1-4,(b.x2-b.x1)+8,(b.y2-b.y1)+8);
   }
@@ -1341,10 +1527,13 @@ function restorePatches(c,list,W,H){
   if(!FLIP()||!origCanvas)return;
   (list||[]).forEach(b=>{
     if(b.skip||!b.box)return;
-    if(!(['logo','credit'].includes(b.kind)||(b.kind==='sfx'&&!b.tr)))return;
-    const d=boxPx(b.box,W,H);
-    const sx=b.box[1]/1000*W,sy=b.box[0]/1000*H;
-    const sw=(b.box[3]-b.box[1])/1000*W,sh=(b.box[2]-b.box[0])/1000*H;
+    if(b.tr)return;
+    const padY=Math.max(2,H*0.004),padX=Math.max(2,W*0.004);
+    const d0=boxPx(b.box,W,H);
+    const d={x1:Math.max(0,d0.x1-padX),y1:Math.max(0,d0.y1-padY),
+             x2:Math.min(W,d0.x2+padX),y2:Math.min(H,d0.y2+padY)};
+    const sx=Math.max(0,b.box[1]/1000*W-padX),sy=Math.max(0,b.box[0]/1000*H-padY);
+    const sw=(b.box[3]-b.box[1])/1000*W+padX*2,sh=(b.box[2]-b.box[0])/1000*H+padY*2;
     if(sw<2||sh<2||d.x2-d.x1<2||d.y2-d.y1<2)return;
     c.drawImage(origCanvas,sx,sy,sw,sh,d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
   });
@@ -1611,13 +1800,15 @@ $('retry').onclick=async()=>{
 const HINTS={
   smart:'مسح ذكي: اسحب على النص اللي عايز تمسحه (بيشيل الحروف ويسيب الرسم). اضغط الزرار تاني عشان تلغي الأداة وتتحرك في الصفحة.',
   full:'مسح كامل: اسحب على المنطقة (بيملاها بلون الخلفية اللي حواليها). اضغط الزرار تاني لإلغاء الأداة.',
-  text:'نص جديد: اسحب على مكان النص، وبعدها اكتب النص في الخانة اللي هتظهر تحت الصورة، واختار الخط واللون.'
+  text:'نص جديد: اسحب على مكان النص، وبعدها اكتب النص في الخانة اللي هتظهر تحت الصورة، واختار الخط واللون.',
+  restore:'نص معكوس: اسحب على أي نص طالع مقلوب بعد قلب الصفحة (زي الكاتب أو المؤلف أو لافتة)، وهيظهر باتجاهه الصحيح.'
 };
 function setTool(t){
   tool=(tool===t)?null:t;
   $('tsmart').className=tool==='smart'?'on':'';
   $('tfull').className=tool==='full'?'on':'';
   $('ttext').className=tool==='text'?'on':'';
+  $('trestore').className=tool==='restore'?'on':'';
   $('cv').style.touchAction=tool?'none':'auto';
   $('hint').textContent=tool?HINTS[tool]:'';
   hideSel();
@@ -1625,6 +1816,7 @@ function setTool(t){
 $('tsmart').onclick=()=>setTool('smart');
 $('tfull').onclick=()=>setTool('full');
 $('ttext').onclick=()=>setTool('text');
+$('trestore').onclick=()=>setTool('restore');
 
 const ZOOMS=[1,1.6,2.4,3.2];
 function applyZoom(){
@@ -1748,6 +1940,9 @@ async function exportAll(fmt){
 }
 $('pdfb').onclick=()=>exportAll('pdf');
 $('cbzb').onclick=()=>exportAll('cbz');
+if('serviceWorker' in navigator&&location.protocol.startsWith('http')){
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
 </script>
 </body>
 </html>
