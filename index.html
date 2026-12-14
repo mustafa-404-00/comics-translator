@@ -243,6 +243,11 @@ canvas{width:100%;display:block;background:#fff}
       </select>
     </div>
   </div>
+  <div class="row" style="margin-top:6px">
+    <button id="quickPreset" type="button">⚡ إعدادات تيست سريعة</button>
+    <button id="bestPreset" type="button">⭐ إعدادات أفضل نتيجة</button>
+  </div>
+  <small class="m">التيست السريعة: جودة عادية + نموذج سريع + ترجمة مرة واحدة، عشان تتأكد إن المفتاح والملف شغالين بسرعة. أفضل نتيجة: جودة عالية + أقوى نموذج + مراجعة إضافية، وهي أبطأ بطبيعتها لأنها طلبان لكل صفحة. اختيارك الحالي مش هيتغيّر إلا لو دوست على زرار من دول بنفسك.</small>
   <label for="dfont">خط الكتابة الافتراضي</label>
   <select id="dfont"></select>
   <label class="check"><input type="checkbox" id="flip" checked style="width:auto"> قلب الصفحة أفقيًا للقراءة العربية من اليمين لليسار</label>
@@ -354,6 +359,11 @@ let apiCtl=null;
 let apiKeys=[],apiKeyIndex=0;
 const apiKeyCooldown=new Map(); // "النموذج|رقم المفتاح" أو "*|رقم المفتاح" للمفتاح غير الصالح -> وقت انتهاء الانتظار
 let lastGeminiDiag=null; // آخر تشخيص آمن من Gemini، من غير أي مفتاح
+let preferredModel=null,preferredKeyIndex=0; // النموذج/المفتاح اللي نجحوا في التشغيل الحالي، عشان ما نبدأش من البطيء كل صفحة
+const failedModels=new Set(); // نماذج استُنفدت/بطيئة/غير متاحة في التشغيل الحالي
+let progressCtx=null,progressBase='',progressTimer=null;
+const REQUEST_TIMEOUT_IMAGE_MS=60000; // طلب الصفحة: دقيقة واحدة كحد أقصى قبل الانتقال لنموذج أخف
+const REQUEST_TIMEOUT_TEXT_MS=40000; // طلب المراجعة النصي: 40 ثانية
 const API_KEY_QUOTA_COOLDOWN_MS=10*60*1000;
 const API_KEY_INVALID_COOLDOWN_MS=60*60*1000;
 const API_KEY_SERVER_COOLDOWN_MS=2*60*1000;
@@ -387,7 +397,7 @@ function parseApiKeys(raw){
 function syncApiKeysFromInput(){
   const parsed=parseApiKeys($('key').value);
   if(parsed.join('\n')!==apiKeys.join('\n')){
-    apiKeys=parsed;apiKeyIndex=0;apiKeyCooldown.clear();lastGeminiDiag=null;
+    apiKeys=parsed;apiKeyIndex=0;apiKeyCooldown.clear();lastGeminiDiag=null;preferredModel=null;preferredKeyIndex=0;failedModels.clear();
   }
   $('key').value=apiKeys.join('\n');
   safeSet('ks',apiKeys.join('\n'));
@@ -397,6 +407,7 @@ function syncApiKeysFromInput(){
 function resetApiKeyRotation(){
   syncApiKeysFromInput();
   apiKeyIndex=0;apiKeyCooldown.clear();lastGeminiDiag=null;
+  preferredModel=null;preferredKeyIndex=0;failedModels.clear();
 }
 function apiKeyCoolingUntil(index,model){
   return Math.max(apiKeyCooldown.get(model+'|'+index)||0,apiKeyCooldown.get('*|'+index)||0);
@@ -454,6 +465,36 @@ function geminiDiagText(diag){
   let out=bits.length?' آخر رد من Gemini: '+bits.join('، ')+'.':'';
   if(diag.message)out+=' سبب Gemini: «'+redactApiKeys(diag.message).replace(/\s+/g,' ').trim().slice(0,220)+'»';
   return out;
+}
+function fmtElapsed(ms){
+  const sec=Math.max(0,Math.floor(ms/1000));
+  return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0');
+}
+function renderProgress(){
+  if(!progressCtx||!progressBase)return;
+  const el=$('log');
+  if(el)el.textContent=progressBase+' — بقالها '+fmtElapsed(Date.now()-progressCtx.startedAt);
+}
+function setStatus(text,live){
+  progressBase=text;
+  if(live&&progressCtx){
+    renderProgress();
+    if(!progressTimer)progressTimer=setInterval(renderProgress,1000);
+  }else{
+    if(progressTimer){clearInterval(progressTimer);progressTimer=null;}
+    const el=$('log');if(el)el.textContent=text;
+  }
+}
+function beginProgress(pageNo,k,total){
+  progressCtx={pageNo,k,total,startedAt:Date.now()};
+}
+function endProgress(){
+  progressCtx=null;progressBase='';
+  if(progressTimer){clearInterval(progressTimer);progressTimer=null;}
+}
+function progressPrefix(stage){
+  if(!progressCtx)return stage;
+  return 'صفحة '+progressCtx.pageNo+' ('+progressCtx.k+' من '+progressCtx.total+') — '+stage;
 }
 /* ---------- القاموس ---------- */
 const DEF_GLOSS=`English | العربي | Italiano
@@ -699,6 +740,16 @@ $('tgt').onchange=async()=>{
 $('qual').onchange=async()=>{safeSet('qual',$('qual').value);cache.clear();if(pages.length)await show();};
 $('model').onchange=()=>safeSet('model',$('model').value);
 $('tmode').onchange=()=>safeSet('tmode',$('tmode').value);
+async function applyPreset(qual,model,tmode,label){
+  $('qual').value=qual;$('model').value=model;$('tmode').value=tmode;
+  safeSet('qual',qual);safeSet('model',model);safeSet('tmode',tmode);
+  cache.clear();
+  $('log2').className='info ok';
+  $('log2').textContent='✅ اتفعّلت '+label+'.';
+  if(pages.length)await show();
+}
+$('quickPreset').onclick=()=>applyPreset('1600','gemini-3.5-flash-lite','fast','إعدادات التيست السريعة (جودة عادية + نموذج سريع + ترجمة مرة واحدة)');
+$('bestPreset').onclick=()=>applyPreset('2200','gemini-3.8-flash','best','إعدادات أفضل نتيجة (جودة عالية + أقوى نموذج + مراجعة إضافية)');
 $('flip').onchange=async()=>{safeSet('flip',$('flip').checked?'1':'0');if(pages.length)await show();};
 $('dfont').onchange=async()=>{safeSet('dfont',$('dfont').value);await ensureFont(defFont());if(pages.length)redraw();};
 $('caps').onchange=()=>{safeSet('caps',$('caps').checked?'1':'0');redrawSoon();};
@@ -952,7 +1003,7 @@ async function getPageBlob(idx,nocache){
     c.drawImage(bm,0,0,cv.width,cv.height);
     if(bm.close)bm.close();
   }
-  const b=await toBlob(cv,0.92);
+  const b=await toBlob(cv,0.88);
   cv.width=cv.height=1;
   if(!nocache){
     cache.set(key,b);
@@ -1033,10 +1084,17 @@ function parseJSON(raw){
     throw new Error('رد غير مفهوم من الخدمة');
   }
 }
-async function askGemini(prompt,b64,schema){
+async function askGemini(prompt,b64,schema,stage){
   if(!apiKeys.length)syncApiKeysFromInput();
   if(!apiKeys.length)throw new Error('ادخل مفتاح Gemini واحد على الأقل');
-  const models=modelChainFrom(MODEL());
+  const selectedChain=modelChainFrom(MODEL());
+  // لو نموذج أخف نجح قبل كده في نفس التشغيل، نبدأ منه على طول بدل إعادة تجربة البطيء/المستنفد كل صفحة.
+  let models=preferredModel&&selectedChain.includes(preferredModel)
+    ?selectedChain.slice(selectedChain.indexOf(preferredModel))
+    :selectedChain.slice();
+  models=models.filter(m=>!failedModels.has(m));
+  if(!models.length)models=selectedChain.slice(-1); // آخر فرصة: أخف نموذج متاح في السلسلة
+  const stageLabel=stage||(b64?'ترجمة':'مراجعة');
   const triedModels=[];
   let useSchema=schema||null;
   let lastReason='',lastDiag=lastGeminiDiag;
@@ -1045,7 +1103,7 @@ async function askGemini(prompt,b64,schema){
     const model=models[mi];
     const url='https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent';
     let timeoutRetries=0,parseRetries=0,serverFailures=0,serverKeyIndex=-1,modelReason='';
-    const maxAttempts=Math.min(24,Math.max(6,apiKeys.length*4+2));
+    const maxAttempts=Math.min(16,apiKeys.length+5);
     let attempted=false;
 
     for(let a=0;a<maxAttempts;a++){
@@ -1057,12 +1115,13 @@ async function askGemini(prompt,b64,schema){
       let r,j;
       const parts=[{text:prompt}];
       if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
+      setStatus(progressPrefix(stageLabel)+' — نموذج '+modelLabel(model)+(apiKeys.length>1?' — مفتاح '+(entry.index+1):'')+' — مستني رد Gemini...',true);
       const generationConfig={responseMimeType:'application/json'};
       if(useSchema)generationConfig.responseSchema=useSchema;
       try{
         const ctl=typeof AbortController!=='undefined'?new AbortController():null;
         apiCtl=ctl;
-        const timer=ctl?setTimeout(()=>ctl.abort(),180000):null;
+        const timer=ctl?setTimeout(()=>ctl.abort(),b64?REQUEST_TIMEOUT_IMAGE_MS:REQUEST_TIMEOUT_TEXT_MS):null;
         try{
           r=await fetch(url,{
             method:'POST',
@@ -1074,25 +1133,35 @@ async function askGemini(prompt,b64,schema){
         j=await r.json().catch(()=>({}));
       }catch(e){
         if(stopFlag)throw new Error('تم الإيقاف');
-        if(e&&e.name==='AbortError'&&++timeoutRetries>2)throw new Error('الخدمة أخدت وقت طويل قوي على نموذج '+modelLabel(model)+'، جرب تاني أو اختار نموذج أسرع.'+geminiDiagText(lastDiag));
+        if(e&&e.name==='AbortError'){
+          // النموذج ده بطيء جدًا في التشغيل الحالي: ما نستناش عليه تاني في الصفحات الجاية.
+          lastReason=modelReason='server';
+          failedModels.add(model);
+          lastDiag=lastGeminiDiag={status:0,reason:'server',message:'timeout after '+Math.round((b64?REQUEST_TIMEOUT_IMAGE_MS:REQUEST_TIMEOUT_TEXT_MS)/1000)+'s',model,keyIndex:entry.index};
+          setStatus(progressPrefix(stageLabel)+' — نموذج '+modelLabel(model)+' أخد وقت طويل قوي، بننتقل لنموذج أخف...',true);
+          break;
+        }
         lastReason=modelReason='network';
-        $('log').textContent='مشكلة اتصال، إعادة المحاولة...';
-        await sleep(5000*(a+1));continue;
+        if(++timeoutRetries>1)break; // مشكلة اتصال متكررة: جرّب النموذج الأخف بدل انتظار طويل
+        setStatus(progressPrefix(stageLabel)+' — مشكلة اتصال، إعادة محاولة سريعة...',true);
+        await sleep(1200);continue;
       }
       if(r.ok){
         const cand=j.candidates&&j.candidates[0];
         if(j.promptFeedback&&j.promptFeedback.blockReason)throw new Error('الخدمة رفضت الصفحة دي ('+j.promptFeedback.blockReason+')');
         if(!cand)throw new Error('الخدمة رفضت الصفحة دي');
         if(cand.finishReason&&cand.finishReason!=='STOP'){
-          if(cand.finishReason==='MAX_TOKENS'&&parseRetries++<1){$('log').textContent='الرد اتقص، إعادة المحاولة...';continue;}
+          if(cand.finishReason==='MAX_TOKENS'&&parseRetries++<1){setStatus(progressPrefix(stageLabel)+' — الرد اتقص، إعادة المحاولة...',true);continue;}
           throw new Error('الخدمة وقفت الرد ('+cand.finishReason+')');
         }
         if(!cand.content||!cand.content.parts)throw new Error('الخدمة رفضت الصفحة دي');
         try{
           // صفحة الترجمة والمراجعة بيرجعوا كائن {items,new_names}
-          return parseJSON(cand.content.parts.map(p=>p.text||'').join(''));
+          const parsed=parseJSON(cand.content.parts.map(p=>p.text||'').join(''));
+          preferredModel=model;preferredKeyIndex=entry.index;apiKeyIndex=entry.index;
+          return parsed;
         }catch(e){
-          if(parseRetries++<1){$('log').textContent='رد غير مكتمل، إعادة المحاولة...';continue;}
+          if(parseRetries++<1){setStatus(progressPrefix(stageLabel)+' — رد غير مكتمل، إعادة المحاولة...',true);continue;}
           throw e;
         }
       }
@@ -1109,8 +1178,8 @@ async function askGemini(prompt,b64,schema){
         coolDownApiKey(entry.index,API_KEY_QUOTA_COOLDOWN_MS,model);
         if(hasNext){
           const next=availableApiKey(model);
-          $('log').textContent='المفتاح '+(entry.index+1)+' وصل لحد الاستخدام على نموذج '+modelLabel(model)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
-          await sleep(800);
+          setStatus(progressPrefix(stageLabel)+' — المفتاح '+(entry.index+1)+' وصل لحد الاستخدام على نموذج '+modelLabel(model)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...',true);
+          await sleep(150);
           continue;
         }
         break; // كل المفاتيح استُنفدت على هذا النموذج -> نموذج أخف
@@ -1120,8 +1189,8 @@ async function askGemini(prompt,b64,schema){
         coolDownApiKey(entry.index,API_KEY_INVALID_COOLDOWN_MS,'*');
         if(hasNext){
           const next=availableApiKey(model);
-          $('log').textContent='المفتاح '+(entry.index+1)+' مش شغال أو مش مسموح له، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
-          await sleep(500);
+          setStatus(progressPrefix(stageLabel)+' — المفتاح '+(entry.index+1)+' مش شغال أو مش مسموح له، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...',true);
+          await sleep(150);
           continue;
         }
         break;
@@ -1131,20 +1200,11 @@ async function askGemini(prompt,b64,schema){
         break;
       }
       if(reason==='server'){
-        if(serverKeyIndex!==entry.index){serverKeyIndex=entry.index;serverFailures=0;}
         serverFailures++;
-        const hasNext=hasAvailableApiKeyExcept(entry.index,model);
-        if(serverFailures>=2&&hasNext){
-          coolDownApiKey(entry.index,API_KEY_SERVER_COOLDOWN_MS,model);
-          const next=availableApiKey(model);
-          $('log').textContent='خدمة Gemini مضغوطة على المفتاح '+(entry.index+1)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
-          serverKeyIndex=-1;serverFailures=0;
-          await sleep(1000);
-          continue;
-        }
-        if(serverFailures>=3)break; // ضغط متكرر على نفس النموذج -> نموذج أخف
-        $('log').textContent='خدمة Gemini مضغوطة دلوقتي على نموذج '+modelLabel(model)+'، إعادة المحاولة بعد شوية...';
-        await sleep(8000*serverFailures);
+        coolDownApiKey(entry.index,API_KEY_SERVER_COOLDOWN_MS,model);
+        if(serverFailures>=2)break; // ضغط متكرر على نفس النموذج -> نموذج أخف على طول
+        setStatus(progressPrefix(stageLabel)+' — خدمة Gemini مضغوطة دلوقتي على نموذج '+modelLabel(model)+'، إعادة محاولة سريعة...',true);
+        await sleep(800);
         continue;
       }
       throw new Error(('خطأ من Gemini على نموذج '+modelLabel(model)+'.'+geminiDiagText(lastDiag)).slice(0,500));
@@ -1159,16 +1219,19 @@ async function askGemini(prompt,b64,schema){
       if(!modelReason)modelReason=lastReason||'quota';
       lastReason=modelReason;
     }
-    const canFallback=(modelReason==='quota'||modelReason==='model'||modelReason==='server')&&hasAvailableApiKey(nextModel);
+    if(modelReason==='quota'||modelReason==='model'||modelReason==='server')failedModels.add(model);
+    const canFallback=(modelReason==='quota'||modelReason==='model'||modelReason==='server'||modelReason==='network')&&hasAvailableApiKey(nextModel);
     if(!canFallback)break;
     apiKeyIndex=0;
     const why=modelReason==='quota'
       ?'كل المفاتيح وصلت لحد الاستخدام على نموذج '+modelLabel(model)
       :modelReason==='model'
         ?'نموذج '+modelLabel(model)+' مش متاح أو مش مسموح له'
-        :'خدمة Gemini مضغوطة على نموذج '+modelLabel(model);
-    $('log').textContent=why+'، بننتقل تلقائيًا لنموذج أخف: '+modelLabel(nextModel)+'...';
-    await sleep(800);
+        :modelReason==='network'
+          ?'مشكلة اتصال على نموذج '+modelLabel(model)
+          :'خدمة Gemini مضغوطة أو بطيئة على نموذج '+modelLabel(model);
+    setStatus(progressPrefix(stageLabel)+' — '+why+'، بننتقل تلقائيًا لنموذج أخف: '+modelLabel(nextModel)+'...',true);
+    await sleep(200);
   }
 
   const diag=geminiDiagText(lastDiag);
@@ -1250,14 +1313,14 @@ function prevContext(s){
 async function translateOne(s){
   const blob=await getPageBlob(s.no-1,true);
   const prev=prevContext(s);
-  const arr=await askGemini(buildPrompt(s.no,src.n,prev),await blobToB64(blob),PAGE_SCHEMA);
+  const arr=await askGemini(buildPrompt(s.no,src.n,prev),await blobToB64(blob),PAGE_SCHEMA,'ترجمة');
   if(arr&&!Array.isArray(arr))saveStoryNames(arr.new_names);
   const items=cleanItems(Array.isArray(arr)?arr:(arr&&arr.items)||[]);
   const polishItems=items.filter(b=>!['logo','credit'].includes(b.kind)&&b.tr);
   if($('tmode').value==='best'&&polishItems.length){
     try{
-      $('log').textContent='مراجعة ترجمة صفحة '+s.no+'...';
-      const polished=await askGemini(buildPolishPrompt(polishItems,prev),null,POLISH_SCHEMA);
+      setStatus(progressPrefix('مراجعة الترجمة')+' — مستني رد Gemini...',true);
+      const polished=await askGemini(buildPolishPrompt(polishItems,prev),null,POLISH_SCHEMA,'مراجعة الترجمة');
       const polishedItems=Array.isArray(polished)?polished:(polished&&polished.items)||[];
       if(polished&&!Array.isArray(polished))saveStoryNames(polished.new_names);
       polishedItems.forEach(p=>{
@@ -1285,8 +1348,8 @@ async function runTranslate(list){
   resetApiKeyRotation();
   setBusy(true);stopFlag=false;
   try{await runTranslateInner(list);}
-  catch(e){$('log').textContent='خطأ: '+e.message;}
-  finally{setBusy(false);$('go').disabled=false;$('stop').style.display='none';stopFlag=false;}
+  catch(e){endProgress();setStatus('خطأ: '+e.message);}
+  finally{endProgress();setBusy(false);$('go').disabled=false;$('stop').style.display='none';stopFlag=false;}
 }
 async function runTranslateInner(list){
   $('go').disabled=true;$('retryAll').style.display='none';
@@ -1300,7 +1363,8 @@ async function runTranslateInner(list){
   for(const s of list){
     if(stopFlag)break;
     k++;
-    $('log').textContent='ترجمة صفحة '+s.no+' ('+k+' من '+list.length+')';
+    beginProgress(s.no,k,list.length);
+    setStatus(progressPrefix('ترجمة')+' — تجهيز الصفحة...',true);
     try{await translateOne(s);s.status='done';s.err=null;}
     catch(e){
       if(stopFlag)break;
@@ -1309,13 +1373,14 @@ async function runTranslateInner(list){
     saveStoreNow();
     const done=setBar();
     if(pages[cur]===s)await show();else if(pages[cur])updatePstat();
-    if(s!==list[list.length-1])await sleep(1200);
+    if(s!==list[list.length-1])await sleep(300);
   }
   const done=setBar();
+  endProgress();
   setBusy(false);$('go').disabled=false;$('stop').style.display='none';
   const bad=pages.filter(s=>s.status==='error').length;
-  if(stopFlag)$('log').textContent='⏸ تم الإيقاف. المترجم '+done+' من '+pages.length+'، ممكن تكمل بعدين.';
-  else $('log').textContent=bad?('⚠️ خلصت، بس '+bad+' صفحة فشلت'):('✅ تمت الترجمة ('+done+' صفحة)');
+  if(stopFlag)setStatus('⏸ تم الإيقاف. المترجم '+done+' من '+pages.length+'، ممكن تكمل بعدين.');
+  else setStatus(bad?('⚠️ خلصت، بس '+bad+' صفحة فشلت'):('✅ تمت الترجمة ('+done+' صفحة)'));
   stopFlag=false;
   $('retryAll').style.display=bad?'block':'none';
   $('go').textContent=done&&done<pages.length?'استكمال الترجمة':'ابدأ الترجمة';
@@ -1353,7 +1418,7 @@ $('retryAll').onclick=async()=>{
   if(busy||!checkReady())return;
   await runTranslate(pages.filter(s=>s.status==='error'));
 };
-$('stop').onclick=()=>{stopFlag=true;if(apiCtl)apiCtl.abort();$('log').textContent='جاري الإيقاف...';};
+$('stop').onclick=()=>{stopFlag=true;if(apiCtl)apiCtl.abort();setStatus('جاري الإيقاف...',true);};
 
 /* ---------- المسح والتحليل ---------- */
 function lum(r,g,b){return r*.3+g*.59+b*.11;}
@@ -2284,13 +2349,14 @@ $('retry').onclick=async()=>{
   setBusy(true);stopFlag=false;
   $('prog').style.display='block';
   try{
-    $('log').textContent='جاري ترجمة صفحة '+s.no+'...';
+    beginProgress(s.no,1,1);
+    setStatus(progressPrefix('ترجمة')+' — تجهيز الصفحة...',true);
     const keep=snapState(s);
     await translateOne(s);
     s.undo=s.undo||[];s.undo.push(keep);s.redo=[];
     s.status='done';s.err=null;
-    $('log').textContent='✅ تمت';
-  }catch(e){s.status='error';s.err=e.message;$('log').textContent='خطأ: '+e.message;}
+    endProgress();setStatus('✅ تمت');
+  }catch(e){s.status='error';s.err=e.message;endProgress();setStatus('خطأ: '+e.message);}
   setBusy(false);
   saveStoreNow();setBar();
   await show();
