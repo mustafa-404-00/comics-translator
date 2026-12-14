@@ -142,6 +142,11 @@ small.m{color:var(--mut2);font-size:12px;display:block;margin-top:3px}
 }
 canvas{width:100%;display:block;background:#fff}
 #sel{position:absolute;border:2px dashed #e11;background:rgba(255,0,0,.18);display:none;pointer-events:none}
+#adjPanel{position:sticky;bottom:calc(86px + env(safe-area-inset-bottom));z-index:30;margin-top:10px;border-color:var(--acc)}
+#adjPanel .adjGrid{display:grid;grid-template-columns:repeat(3,52px);gap:6px;justify-content:center;margin:8px auto}
+#adjPanel .adjGrid button{padding:10px 0;font-size:18px}
+#adjPanel button.on{background:var(--acc);color:var(--acc-ink);border-color:var(--acc);font-weight:900}
+#adjState{font-size:12.5px;color:var(--mut)}
 .sec{margin:20px 0 6px;font-size:16px;font-weight:900}
 .item{
   background:var(--panel);border:1px solid var(--line);border-radius:16px;
@@ -311,6 +316,33 @@ canvas{width:100%;display:block;background:#fff}
     <canvas id="cv" role="img" aria-label="صفحة الكوميكس الحالية"></canvas>
     <div id="sel"></div>
   </div>
+  <div id="adjPanel" class="card" style="display:none" aria-label="لوحة ضبط الترجمة المحددة">
+    <div class="row" style="justify-content:space-between">
+      <b id="adjTitle">ضبط الترجمة</b><span id="adjState">🔒 مقفول</span>
+    </div>
+    <small class="m" id="adjHint">الترجمة محددة بس ومش هتتحرك. دوس «تفعيل التحريك» الأول، وبعدها اسحبها جوه البالونة أو استخدم الأسهم.</small>
+    <div class="row" style="margin-top:8px">
+      <button id="adjMove" type="button">🔓 تفعيل التحريك</button>
+      <button id="adjCenter" type="button">◎ توسيط داخل البالونة</button>
+      <button id="adjReset" type="button">↩ إرجاع للوضع الأصلي</button>
+    </div>
+    <div class="adjGrid" aria-label="أسهم إزاحة دقيقة">
+      <span></span><button id="adjUp" type="button" aria-label="إزاحة لأعلى">⬆</button><span></span>
+      <button id="adjLeft" type="button" aria-label="إزاحة لليسار">⬅</button>
+      <button id="adjDown" type="button" aria-label="إزاحة لأسفل">⬇</button>
+      <button id="adjRight" type="button" aria-label="إزاحة لليمين">➡</button>
+    </div>
+    <div class="row">
+      <button id="adjFontMinus" type="button">خط أصغر</button>
+      <button id="adjFontPlus" type="button">خط أكبر</button>
+      <button id="adjWidthMinus" type="button">عرض أضيق</button>
+      <button id="adjWidthPlus" type="button">عرض أوسع</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="adjUndo" type="button">↶ تراجع</button>
+      <button id="adjDone" type="button" class="primary">✔ إنهاء وقفل</button>
+    </div>
+  </div>
   <div class="row">
     <button id="retry">🔄 إعادة ترجمة الصفحة</button>
     <button id="savep">💾 حفظ الصفحة كصورة</button>
@@ -353,6 +385,7 @@ if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudfl
 let src=null,sig='',store={},storeKey='',pages=[],cur=0;
 let base=null,orig=null,origCanvas=null,hl=-1,busy=false,stopFlag=false,tm=null,saveTm=null;
 let tool=null,drag=null,CURF=null,zoomI=0;
+let moveMode=false,tapCand=null,dragAdj=null,adjRaf=0;
 let storyNames={};
 let fileTok=0,legacySig='';
 let apiCtl=null;
@@ -789,12 +822,16 @@ const FORBIDDEN_FIXES=[
 function sanitizeTranslation(s){
   let t=String(s||'');
   if(TGT()!=='ar')return t;
-  t=t.replace(/[\u0640\u064B-\u0652]/g,'');
+  t=t.replace(/[\u0640\u064B-\u064E\u0650\u0652]/g,''); // نبقي الضمة والشدة: عُلم، حوّل
   FORBIDDEN_FIXES.forEach(([re,to])=>{t=t.replace(re,to);});
   return t;
 }
+function fixBidi(t){
+  return String(t).replace(/[0-9][0-9\-\/:.,]*[0-9]|[0-9]+/g,m=>'\u2066'+m+'\u2069');
+}
 function finalText(s){
   let t=fix(sanitizeTranslation(s));
+  if(TGT()==='ar')t=fixBidi(t);
   if(TGT()!=='ar'&&$('caps').checked)t=t.toUpperCase();
   return t;
 }
@@ -841,7 +878,7 @@ function glossaryPrompt(T){
 }
 function translationStyle(t,T){
   if(t!=='ar')return `natural, idiomatic ${T} as a professional comic translator would write it, matching each character's tone and humour. Not word for word. Keep it concise enough to fit the bubble.`;
-  return `Write Arabic in the spirit of Nahdet Misr's classic Disney comics (ميكي وبطوط): lively, clear, simplified Modern Standard Arabic (فصحى مبسطة رشيقة) that a child reads easily and an adult enjoys. Not stiff schoolbook Arabic and not heavy Egyptian dialect; at most a very light colloquial flavour in a joke when it sounds completely natural. Translate the meaning, humour and rhythm, never word-for-word. Replace idioms, puns and exclamations with natural Arabic equivalents that land the same joke. Keep each bubble concise enough to fit: cut filler, but never cut plot information, names, numbers or the punchline. Keep numbers and currency as in the original. Use Arabic punctuation (؟ ، ؛ ! …) attached to the preceding word. Avoid diacritics except for a rare word that would otherwise be misread. Match each voice without caricature: Mickey warm and optimistic; Donald excitable and quick-tempered; Scrooge (عم دهب) commanding and money-obsessed; Huey, Dewey and Louie clever and energetic; Goofy kind and naive; Daisy poised; Gyro inventive. Keep forms of address, pronouns and grammatical gender consistent with the context. For signs and titles be brief. For sound effects use a short Arabic sound such as «طاخ!» or «بوم!» when appropriate. Hesitation sounds such as Um, Uh or Er are fillers, never names: render them as «أمم...» or «آه...». Preserve date markers such as B.C. and A.D. (قبل الميلاد / ميلادية). Translate nicknames naturally, for example a rhyming villain is «رجل القوافي», not a literal participle. Keep every introduced name spelled the same way throughout. Children's magazine decorum is mandatory: never translate religious or profane exclamations literally. Forbidden renderings include «حق السماء», «والجحيم», «يا إلهي», «بحق الله», «اللعنة», «تبًا», swearing of any kind, and using «الشيطان» as an exclamation or insult. Render exclamations such as Heavens, Good heavens, Gosh, Gee, Oh my God, Damn or Hell with mild neutral magazine exclamations that fit the emotion: «يا خبر!», «يا سلام!», «عجبًا!», «يا للعجب!», «مستحيل!», «يا ويلي!», «أف!». Soften insults into playful wording such as «يا مشاغب» or «يا كسول», never add religious references that the plot does not need, and replace alcohol or tobacco references with neutral equivalents when the plot allows.`;
+  return `Write Arabic in the spirit of Nahdet Misr's classic Disney comics (ميكي وبطوط): lively, clear, simplified Modern Standard Arabic (فصحى مبسطة رشيقة) that a child reads easily and an adult enjoys. Not stiff schoolbook Arabic and not heavy Egyptian dialect; at most a very light colloquial flavour in a joke when it sounds completely natural. Translate the meaning, humour and rhythm, never word-for-word. Replace idioms, puns and exclamations with natural Arabic equivalents that land the same joke. Keep each bubble concise enough to fit: cut filler, but never cut plot information, names, numbers or the punchline. Keep numbers and currency as in the original. Use Arabic punctuation (؟ ، ؛ ! …) attached to the preceding word. Avoid diacritics except for a rare word that would otherwise be misread. Match each voice without caricature: Mickey warm and optimistic; Donald excitable and quick-tempered; Scrooge (عم دهب) commanding and money-obsessed; Huey, Dewey and Louie clever and energetic; Goofy kind and naive; Daisy poised; Gyro inventive. Keep forms of address, pronouns and grammatical gender consistent with the context. For signs and titles be brief. For sound effects use a short Arabic sound such as «طاخ!» or «بوم!» when appropriate (siren/whine «وييي!», choking/gagging «أخخخ!»). Radio/police/military speech must sound natural: Roger/copy = «عُلم!» (with damma, never bare «علم!»), Over = «حوّل!» (with shadda), Out = «انتهى!». Numbers/codes inside Arabic keep their digits exactly, with sentence punctuation after them in logical order (e.g. «ترانسيلفانيا 6-5000!»). Hesitation sounds such as Um, Uh or Er are fillers, never names: render them as «أمم...» or «آه...». Preserve date markers such as B.C. and A.D. (قبل الميلاد / ميلادية). Translate nicknames naturally, for example a rhyming villain is «رجل القوافي», not a literal participle. Keep every introduced name spelled the same way throughout. Children's magazine decorum is mandatory: never translate religious or profane exclamations literally. Forbidden renderings include «حق السماء», «والجحيم», «يا إلهي», «بحق الله», «اللعنة», «تبًا», swearing of any kind, and using «الشيطان» as an exclamation or insult. Render exclamations such as Heavens, Good heavens, Gosh, Gee, Oh my God, Damn or Hell with mild neutral magazine exclamations that fit the emotion: «يا خبر!», «يا سلام!», «عجبًا!», «يا للعجب!», «مستحيل!», «يا ويلي!», «أف!». Soften insults into playful wording such as «يا مشاغب» or «يا كسول», never add religious references that the plot does not need, and replace alcohol or tobacco references with neutral equivalents when the plot allows.`;
 }
 function contextPrompt(prev){
   if(!prev||!prev.length)return '';
@@ -851,12 +888,12 @@ function contextPrompt(prev){
 function buildPrompt(no,n,prev){
   const t=TGT(),T=LANGNAME[t];
   return `This is page ${no} of ${n} of a comic. Detect the source language automatically (it may be English, Arabic, Italian, French, German or another language). Translate everything into ${T}.
-Scan the page panel by panel. Find ALL readable text: speech bubbles, thought bubbles, caption boxes, signs, labels, price tags, shop texts, titles, credits and replaceable sound effects. Also return logos, copyright/credit lines, page numbers and printed codes as kind logo or credit with an empty tr, so the app can keep them readable after flipping the page. For a huge decorative sound effect inseparable from the artwork, return it as kind sfx with an empty tr for the same reason.
+Scan the page panel by panel. Find ALL readable text: speech bubbles, thought bubbles, caption boxes, signs, labels, price tags, shop texts, titles, credits and replaceable sound effects. Background signs, posters and shop names that are not plot-relevant: kind logo with empty tr (kept untranslated and restored upright after flipping); only plot-relevant signs are kind sign and translated. Also return logos, copyright/credit lines, page numbers and printed codes as kind logo or credit with an empty tr, so the app can keep them readable after flipping the page. For a huge decorative sound effect inseparable from the artwork, return it as kind sfx with an empty tr for the same reason.
 Return one item per separate text block. Never merge two bubbles, even when the same character speaks twice; treat each lobe of a joined double bubble as its own item when it holds its own text. Do not split one bubble into several items.
 Fields:
 - order: reading order in the ORIGINAL page, panel by panel, top to bottom; left to right for left-to-right source languages, right to left if the source itself is Arabic or Hebrew. Starting at 1.
 - box: [ymin,xmin,ymax,xmax], integers 0-1000 relative to the image. It must TIGHTLY cover only the letters of the original text, all lines together. Include every letter and punctuation mark; do not include the bubble outline or tail, and do not leave letters outside the box.
-- bubble_box: [ymin,xmin,ymax,xmax], integers 0-1000. For a speech/thought bubble or caption, this is the usable INNER area inside the outline, excluding the tail. The text box must lie inside it. For a sign, title or sound effect, use the area the lettering occupies, only slightly larger than box.
+- bubble_box: [ymin,xmin,ymax,xmax], integers 0-1000. For a speech/thought bubble or caption, this is the usable INNER area of the WHOLE bubble body inside the outline, excluding the tail, from its top inner edge to its bottom inner edge — even if the original text lines occupy only the upper part. Never shrink bubble_box to the text lines; vertical centering depends on the full body. The text box must lie inside it. For a sign, title or sound effect, use the area the lettering occupies, only slightly larger than box.
 - lines: number of lines the original text occupies.
 - kind: bubble, thought, caption, sign, title, sfx, logo or credit.
 - speaker: the speaking character's name if identifiable, otherwise an empty string.
@@ -1574,8 +1611,25 @@ function cleanBubble(c,x1,y1,x2,y2){
   c.putImageData(out,rx,ry);
 
   const cxr=Math.round((x1+x2)/2)-rx;
+  let body=null;
+  {
+    const rows=[];
+    for(let y=0;y<rh;y++){let mn=1e9,mx=-1,cnt=0;
+      for(let x=0;x<rw;x++)if(I[y*rw+x]){cnt++;if(x<mn)mn=x;if(x>mx)mx=x;}
+      rows.push(cnt?[mn,mx,cnt]:null);}
+    let maxW=0,seedY=-1;
+    rows.forEach((r,y)=>{if(r&&r[2]>maxW){maxW=r[2];seedY=y;}});
+    if(seedY>=0&&maxW>20){
+      const thr=maxW*0.5;let y1b=seedY,y2b=seedY;
+      while(y1b>0&&rows[y1b-1]&&rows[y1b-1][2]>=thr)y1b--;
+      while(y2b<rh-1&&rows[y2b+1]&&rows[y2b+1][2]>=thr)y2b++;
+      let x1b=1e9,x2b=-1;
+      for(let y=y1b;y<=y2b;y++){const r=rows[y];if(r){x1b=Math.min(x1b,r[0]);x2b=Math.max(x2b,r[1]);}}
+      if(x2b>x1b&&y2b>y1b)body=[x1b+rx,y1b+ry,x2b+rx,y2b+ry];
+    }
+  }
   return{
-    bg:[br,bg,bb],ink,
+    bg:[br,bg,bb],ink,body,
     getRun:ya=>{
       const r=runAt(I,rw,rh,Math.round(ya)-ry,cxr);
       return r?[r[0]+rx,r[1]+rx]:null;
@@ -1779,6 +1833,56 @@ function boxPx(box,W,H){
   if(FLIP())[x1,x2]=[W-x2,W-x1];
   return{x1:Math.max(0,x1),y1:Math.max(0,y1),x2:Math.min(W,x2),y2:Math.min(H,y2)};
 }
+/* ضبط موضع الترجمة داخل بالونتها: الإزاحة محفوظة بإحداثيات الصفحة الأصلية 0-1000 */
+function adjBounds(b){
+  const kind=String(b.kind||'').toLowerCase();
+  if(b.bubbleBox&&['bubble','thought','caption'].includes(kind))return b.bubbleBox;
+  return[0,0,1000,1000];
+}
+function centerAdj(b){
+  const kind=String(b.kind||'').toLowerCase();
+  if(!(b.bubbleBox&&['bubble','thought','caption'].includes(kind)))return{dx:0,dy:0};
+  const bx=b.bubbleBox,box=b.box;
+  return{dx:(bx[1]+bx[3])/2-(box[1]+box[3])/2,dy:(bx[0]+bx[2])/2-(box[0]+box[2])/2};
+}
+function clampAdj(b,dx,dy){
+  dx=Number(dx)||0;dy=Number(dy)||0;
+  const box=b.box,bounds=adjBounds(b);
+  const bw=box[3]-box[1],bh=box[2]-box[0];
+  const hasBubble=bounds!==undefined&&b.bubbleBox&&['bubble','thought','caption'].includes(String(b.kind||'').toLowerCase());
+  const mx=hasBubble?Math.min(8,(bounds[3]-bounds[1])*0.04):0;
+  const my=hasBubble?Math.min(8,(bounds[2]-bounds[0])*0.04):0;
+  const loX=bounds[1]+mx-box[1],hiX=bounds[3]-mx-box[3];
+  const loY=bounds[0]+my-box[0],hiY=bounds[2]-my-box[2];
+  dx=loX>hiX?(loX+hiX)/2:Math.max(loX,Math.min(hiX,dx));
+  dy=loY>hiY?(loY+hiY)/2:Math.max(loY,Math.min(hiY,dy));
+  const w=Math.max(0.65,Math.min(1.35,Number((b.adj||{}).w)||1));
+  return{dx:Math.round(dx*10)/10,dy:Math.round(dy*10)/10,w};
+}
+function snapAdj(b,dx,dy){
+  const c=centerAdj(b);
+  if(Math.abs(dx-c.dx)<=6)dx=c.dx;
+  else if(Math.abs(dx)<=4)dx=0;
+  if(Math.abs(dy-c.dy)<=6)dy=c.dy;
+  else if(Math.abs(dy)<=4)dy=0;
+  return clampAdj(b,dx,dy);
+}
+function getAdj(b){
+  const a=b.adj||{};
+  return clampAdj(b,a.dx,a.dy);
+}
+function bubbleAtPoint(list,x,y){
+  let best=-1,bestArea=Infinity;
+  (list||[]).forEach((b,i)=>{
+    if(!b||b.skip||!b.box||['logo','credit'].includes(String(b.kind||'').toLowerCase()))return;
+    if(!String(b.tr||'').trim()&&!b.manual)return;
+    const r=b.bubbleBox||b.box;
+    if(x<r[1]||x>r[3]||y<r[0]||y>r[2])return;
+    const area=(r[3]-r[1])*(r[2]-r[0]);
+    if(area<bestArea){bestArea=area;best=i;}
+  });
+  return best;
+}
 function bubbleRun(bx,kind){
   const cx=(bx.x1+bx.x2)/2,cy=(bx.y1+bx.y2)/2;
   const rx=(bx.x2-bx.x1)/2,ry=(bx.y2-bx.y1)/2;
@@ -1822,7 +1926,9 @@ function layout(c,t,getRun,cy,cap,minFs,hh,prefLines,bounds,strictPref){
   const pref=Math.max(1,Math.min(words.length,Math.round(prefLines)||1));
   const phases=strictPref?[pref,null]:[null];
   for(const phase of phases){
-  for(let fs=Math.floor(cap);fs>=minFs;fs--){
+  // التوسيط أولًا: نجرب المركز الحقيقي قبل أي إزاحة، والإزاحة حل أخير
+  for(const [shList,fsFloor] of [[[0],Math.max(minFs,cap*0.75)],[[0.06,-0.06,0.12,-0.12],minFs],[[0],minFs]]){
+  for(let fs=Math.floor(cap);fs>=fsFloor;fs--){
     c.font=fontStr(fs);
     const lh=fs*1.2;
     const ww=words.map(w=>c.measureText(w).width);
@@ -1840,7 +1946,7 @@ function layout(c,t,getRun,cy,cap,minFs,hh,prefLines,bounds,strictPref){
       const w=(R-L)*0.92;
       return w>0?{w,cx:(L+R)/2}:null;
     };
-    for(const sh of[0,0.07,-0.07,0.14,-0.14]){
+    for(const sh of shList){
       const cyc=cy+sh*(hh||fs*4);
       const wrapN=(n,f)=>{
         const top=cyc-n*lh/2;
@@ -1897,6 +2003,7 @@ function layout(c,t,getRun,cy,cap,minFs,hh,prefLines,bounds,strictPref){
     }
   }
   }
+  }
   return null;
 }
 
@@ -1911,7 +2018,7 @@ function renderBubbles(c,list,W,H,hlIdx){
     const t=boxPx(b.box,W,H);
     if(t.x2-t.x1<3||t.y2-t.y1<3)return;
     const isTitle=b.kind==='title';
-    const bx=!isTitle&&b.bubbleBox?boxPx(b.bubbleBox,W,H):null;
+    let bx=!isTitle&&b.bubbleBox?boxPx(b.bubbleBox,W,H):null;
     let res;
     if(isTitle&&!b.manual){
       res=cleanTitle(c,t.x1,t.y1,t.x2,t.y2);
@@ -1927,6 +2034,14 @@ function renderBubbles(c,list,W,H,hlIdx){
         ex2=Math.min(bx.x2,ex2);ey2=Math.min(bx.y2,ey2);
       }
       res=cleanBubble(c,ex1,ey1,ex2,ey2);
+      if(res&&res.body&&['bubble','thought'].includes(String(b.kind||'').toLowerCase())){
+        const[gx1,gy1,gx2,gy2]=res.body;
+        const tw=t.x2-t.x1,th=t.y2-t.y1;
+        if(gx2-gx1>=tw*0.7&&gy2-gy1>=th*0.7&&gx2-gx1<=tw*3.4&&gy2-gy1<=th*3.4&&
+           gx1<t.x2&&gx2>t.x1&&gy1<t.y2&&gy2>t.y1){
+          bx={x1:gx1,y1:gy1,x2:gx2,y2:gy2};
+        }
+      }
       if(!res){
         res=cleanArt(c,ex1,ey1,ex2,ey2);
         if(bx&&['bubble','thought','caption'].includes(String(b.kind||'').toLowerCase())){
@@ -1960,7 +2075,22 @@ function renderBubbles(c,list,W,H,hlIdx){
       :b.kind==='title'
         ?{top:t.y1-(t.y2-t.y1)*0.35,bottom:t.y2+(t.y2-t.y1)*0.35}
         :{top:t.y1-(t.y2-t.y1)*0.10,bottom:t.y2+(t.y2-t.y1)*0.10};
-    items.push({b,x1:t.x1,y1:t.y1,x2:t.x2,y2:t.y2,bx,res,run,shapeRun,bounds,txt:finalText(b.tr)});
+    const adj=getAdj(b);
+    const adjX=(FLIP()?-1:1)*adj.dx/1000*W,adjY=adj.dy/1000*H;
+    if(adjY){bounds.top+=adjY;bounds.bottom+=adjY;}
+    if(adj.dx||adj.dy||adj.w!==1){
+      const baseRun=run;
+      run=ya=>{
+        const r=(bx&&shapeRun)?shapeRun(ya):baseRun(ya-adjY);
+        if(!r)return null;
+        const availW=r[1]-r[0];
+        // الإزاحة كاملة، والعرض يضيق بدل ما المركز يتقص عند الحافة
+        const wdt=Math.max(20,Math.min(availW*adj.w,availW-2*Math.abs(adjX)));
+        const cx=(r[0]+r[1])/2+adjX;
+        return[cx-wdt/2,cx+wdt/2];
+      };
+    }
+    items.push({b,x1:t.x1,y1:t.y1,x2:t.x2,y2:t.y2,bx,res,run,shapeRun,bounds,adj,adjX,adjY,txt:finalText(b.tr)});
   });
   const minFs=Math.max(6,Math.round(W*0.0085));
   c.direction=TGT()==='ar'?'rtl':'ltr';
@@ -1973,9 +2103,9 @@ function renderBubbles(c,list,W,H,hlIdx){
     const nl=b.kind==='title'?Math.min(3,Math.max(1,Math.round(Number(b.lines)||1)))
       :Math.max(1,Math.round(Number(b.lines)||1));
     it.nl=nl;
-    it.cy=bx?(bx.y1+bx.y2)/2:(y1+y2)/2;
+    it.cy=(bx?(bx.y1+bx.y2)/2:(y1+y2)/2)+(it.adjY||0);
     it.hh=bx?(bx.y2-bx.y1):(y2-y1);
-    const usableH=bx?Math.min(bx.y2-bx.y1,(y2-y1)*1.45):(y2-y1);
+    const usableH=bx?Math.min(bx.y2-bx.y1,Math.max((y2-y1)*1.9,(bx.y2-bx.y1)*0.72)):(y2-y1);
     const factor=b.kind==='title'?1.3:b.kind==='caption'?1.0:1.12;
     const capW=b.kind==='title'?W*0.11:W*0.055;
     it.capMax=Math.max(minFs+1,Math.min(usableH/nl*factor,b.manual?(y2-y1):capW));
@@ -1989,7 +2119,7 @@ function renderBubbles(c,list,W,H,hlIdx){
     if(!it.txt)return;
     const{b,x1,y1,x2,y2,bx,res}=it;
     fontFor(b);
-    const cx=bx?(bx.x1+bx.x2)/2:(x1+x2)/2,cy=it.cy;
+    const cx=(bx?(bx.x1+bx.x2)/2:(x1+x2)/2)+(it.adjX||0),cy=it.cy;
     const nl=it.nl||1;
     let cap=it.lay0?it.lay0.fs:it.capMax;
     if(target&&!isTitleKind(b)&&!b.manual){
@@ -2061,9 +2191,16 @@ function renderBubbles(c,list,W,H,hlIdx){
   });
   setFam();
   if(hlIdx>=0&&list&&list[hlIdx]&&list[hlIdx].box){
-    const b=boxPx(list[hlIdx].kind==='title'?list[hlIdx].box:(list[hlIdx].bubbleBox||list[hlIdx].box),W,H);
-    c.strokeStyle='#e11';c.lineWidth=3;
+    const sel=list[hlIdx];
+    const b=boxPx(sel.kind==='title'?sel.box:(sel.bubbleBox||sel.box),W,H);
+    c.save();
+    c.strokeStyle='#f6b73c';c.lineWidth=3;c.setLineDash([8,5]);
     c.strokeRect(b.x1-4,b.y1-4,(b.x2-b.x1)+8,(b.y2-b.y1)+8);
+    const t=boxPx(sel.box,W,H),adj=getAdj(sel);
+    const ax=(FLIP()?-1:1)*adj.dx/1000*W,ay=adj.dy/1000*H;
+    c.setLineDash([]);c.strokeStyle='#e11';c.lineWidth=2.5;
+    c.strokeRect(t.x1+ax-2,t.y1+ay-2,(t.x2-t.x1)+4,(t.y2-t.y1)+4);
+    c.restore();
   }
 }
 
@@ -2142,7 +2279,8 @@ function applySnap(s,str){
 }
 async function afterHist(){
   await ensureFontsFor(pages[cur].bubbles);
-  rebuildBase();redraw();buildEdits();updatePstat();saveSoon();updateHistBtns();
+  if(!selectedBubble()){hl=-1;moveMode=false;}
+  rebuildBase();redraw();buildEdits();updatePstat();saveSoon();updateHistBtns();syncAdjPanel();
 }
 $('undo').onclick=async()=>{
   if(busy)return;
@@ -2162,11 +2300,72 @@ $('redo').onclick=async()=>{
 };
 
 /* ---------- العرض والتعديل ---------- */
+function selectedBubble(){
+  const s=pages[cur];
+  return s&&s.bubbles&&hl>=0?s.bubbles[hl]:null;
+}
+function syncAdjPanel(){
+  const panel=$('adjPanel'),b=selectedBubble();
+  if(!b||busy){panel.style.display='none';return;}
+  panel.style.display='block';
+  const kindAr={bubble:'فقاعة كلام',thought:'فقاعة تفكير',caption:'كابشن',title:'عنوان',sign:'لافتة',sfx:'مؤثر صوتي'}[String(b.kind||'').toLowerCase()]||'نص';
+  $('adjTitle').textContent='ضبط الترجمة '+(hl+1)+' — '+kindAr;
+  $('adjState').textContent=moveMode?'🔓 وضع التحريك شغال':'🔒 مقفول';
+  $('adjMove').textContent=moveMode?'🔒 قفل التحريك':'🔓 تفعيل التحريك';
+  $('adjMove').className=moveMode?'on':'';
+  $('adjMove').setAttribute('aria-pressed',moveMode?'true':'false');
+  $('adjHint').textContent=moveMode
+    ?'اسحب الترجمة دي بس جوه البالونة، أو استخدم الأسهم للضبط الدقيق. التحريك مقيّد بحدود البالونة.'
+    :'الترجمة محددة بس ومش هتتحرك. دوس «تفعيل التحريك» الأول، وبعدها اسحبها جوه البالونة أو استخدم الأسهم.';
+  $('cv').style.touchAction=(tool||moveMode)?'none':'auto';
+}
+function setMoveMode(v){
+  moveMode=!!v&&!!selectedBubble();
+  if(moveMode&&tool)setTool(null);
+  syncAdjPanel();
+}
+function selectBubble(i){
+  hl=i;moveMode=false;
+  syncAdjPanel();redraw();
+}
+function closeAdjPanel(){
+  hl=-1;moveMode=false;dragAdj=null;
+  $('adjPanel').style.display='none';
+  $('cv').style.touchAction=tool?'none':'auto';
+  redraw();
+}
+function mutateAdj(fn){
+  const b=selectedBubble();
+  if(!b||busy)return;
+  pushHist();fn(b);
+  b.adj=getAdj(b);
+  if(!b.adj.dx&&!b.adj.dy&&b.adj.w===1)delete b.adj;
+  redraw();saveSoon();updateHistBtns();syncAdjPanel();
+}
+$('adjMove').onclick=()=>setMoveMode(!moveMode);
+$('adjDone').onclick=()=>closeAdjPanel();
+$('adjCenter').onclick=()=>mutateAdj(b=>{const c=centerAdj(b);b.adj={...(b.adj||{}),dx:c.dx,dy:c.dy};});
+$('adjReset').onclick=()=>mutateAdj(b=>{delete b.adj;});
+$('adjUndo').onclick=()=>{if(!$('undo').disabled)$('undo').click();};
+const adjStep=(dxVisual,dy)=>{
+  const b=selectedBubble();if(!b)return;
+  const a=getAdj(b);
+  const dx=FLIP()?-dxVisual:dxVisual;
+  mutateAdj(bb=>{bb.adj={...a,...clampAdj(bb,a.dx+dx,a.dy+dy)};});
+};
+$('adjUp').onclick=()=>adjStep(0,-3);
+$('adjDown').onclick=()=>adjStep(0,3);
+$('adjLeft').onclick=()=>adjStep(-3,0);
+$('adjRight').onclick=()=>adjStep(3,0);
+$('adjFontMinus').onclick=()=>mutateAdj(b=>{b.scale=Math.max(0.3,(b.scale||1)-0.1);});
+$('adjFontPlus').onclick=()=>mutateAdj(b=>{b.scale=Math.min(3,(b.scale||1)+0.1);});
+$('adjWidthMinus').onclick=()=>mutateAdj(b=>{const a=getAdj(b);b.adj={...a,w:Math.max(0.65,a.w-0.05)};});
+$('adjWidthPlus').onclick=()=>mutateAdj(b=>{const a=getAdj(b);b.adj={...a,w:Math.min(1.35,a.w+0.05)};});
 let showTok=0;
 async function show(){
   if(!pages.length)return;
   const my=++showTok;
-  hl=-1;
+  hl=-1;moveMode=false;dragAdj=null;$('adjPanel').style.display='none';
   const ok=await draw(pages[cur],$('cv'),-1,{stale:()=>my!==showTok});
   if(!ok)return;
   updatePstat();
@@ -2218,7 +2417,7 @@ function buildEdits(){
 
     const t=document.createElement('textarea');
     t.value=b.tr||'';t.rows=2;t.dir='auto';t.setAttribute('aria-label','ترجمة النص '+(i+1));
-    t.onfocus=()=>{t._h=false;hl=i;redraw();};
+    t.onfocus=()=>{t._h=false;hl=i;moveMode=false;syncAdjPanel();redraw();};
     t.onblur=()=>{t._h=false;};
     t.oninput=()=>{
       if(!t._h){pushHist();t._h=true;}
@@ -2371,11 +2570,13 @@ const HINTS={
 };
 function setTool(t){
   tool=(tool===t)?null:t;
+  if(tool)moveMode=false;
   $('tsmart').className=tool==='smart'?'on':'';
   $('tfull').className=tool==='full'?'on':'';
   $('ttext').className=tool==='text'?'on':'';
   $('trestore').className=tool==='restore'?'on':'';
-  $('cv').style.touchAction=tool?'none':'auto';
+  $('cv').style.touchAction=(tool||moveMode)?'none':'auto';
+  syncAdjPanel();
   [['tsmart','smart'],['tfull','full'],['ttext','text'],['trestore','restore']]
     .forEach(([id,t])=>$(id).setAttribute('aria-pressed',tool===t?'true':'false'));
   $('hint').textContent=tool?HINTS[tool]:'';
@@ -2406,23 +2607,79 @@ function showSel(){
   s.style.height=Math.abs(drag.y1-drag.y0)+'px';
 }
 const cvEl=$('cv');
-cvEl.addEventListener('pointerdown',e=>{
-  if(busy||!tool||!pages.length||!base)return;
-  e.preventDefault();
-  try{cvEl.setPointerCapture(e.pointerId);}catch(_){}
+function canvasPoint(e){
   const r=cvEl.getBoundingClientRect();
-  drag={x0:e.clientX-r.left,y0:e.clientY-r.top,x1:e.clientX-r.left,y1:e.clientY-r.top};
-  showSel();
+  return{x:e.clientX-r.left,y:e.clientY-r.top,w:r.width,h:r.height};
+}
+cvEl.addEventListener('pointerdown',e=>{
+  if(busy||!pages.length||!base)return;
+  const pt=canvasPoint(e);
+  if(tool){
+    e.preventDefault();
+    try{cvEl.setPointerCapture(e.pointerId);}catch(_){}
+    drag={x0:pt.x,y0:pt.y,x1:pt.x,y1:pt.y};
+    showSel();
+    return;
+  }
+  if(moveMode&&selectedBubble()){
+    // التحريك لا يبدأ إلا في وضع التحريك الصريح، وللعنصر المحدد فقط
+    e.preventDefault();
+    try{cvEl.setPointerCapture(e.pointerId);}catch(_){}
+    const a=getAdj(selectedBubble());
+    dragAdj={id:e.pointerId,x0:pt.x,y0:pt.y,w:pt.w,h:pt.h,dx:a.dx,dy:a.dy,hist:false};
+    return;
+  }
+  // الوضع الافتراضي مقفول: لا نمنع التمرير، فقط نرصد لمسة قصيرة للتحديد
+  tapCand={id:e.pointerId,x:pt.x,y:pt.y,w:pt.w,h:pt.h,t:Date.now(),moved:false};
 });
 cvEl.addEventListener('pointermove',e=>{
-  if(!drag)return;
-  e.preventDefault();
-  const r=cvEl.getBoundingClientRect();
-  drag.x1=Math.max(0,Math.min(r.width,e.clientX-r.left));
-  drag.y1=Math.max(0,Math.min(r.height,e.clientY-r.top));
-  showSel();
+  if(drag){
+    e.preventDefault();
+    const pt=canvasPoint(e);
+    drag.x1=Math.max(0,Math.min(pt.w,pt.x));
+    drag.y1=Math.max(0,Math.min(pt.h,pt.y));
+    showSel();
+    return;
+  }
+  if(dragAdj&&e.pointerId===dragAdj.id){
+    e.preventDefault();
+    const b=selectedBubble();if(!b)return;
+    const pt=canvasPoint(e);
+    let ddx=(pt.x-dragAdj.x0)/dragAdj.w*1000;
+    if(FLIP())ddx=-ddx;
+    const ddy=(pt.y-dragAdj.y0)/dragAdj.h*1000;
+    const next=snapAdj(b,dragAdj.dx+ddx,dragAdj.dy+ddy);
+    const curAdj=getAdj(b);
+    if(next.dx!==curAdj.dx||next.dy!==curAdj.dy){
+      if(!dragAdj.hist){pushHist();dragAdj.hist=true;}
+      b.adj={...next};
+      if(!b.adj.dx&&!b.adj.dy&&b.adj.w===1)delete b.adj;
+      if(!adjRaf)adjRaf=requestAnimationFrame(()=>{adjRaf=0;redraw();});
+    }
+    return;
+  }
+  if(tapCand&&e.pointerId===tapCand.id){
+    const pt=canvasPoint(e);
+    if(Math.hypot(pt.x-tapCand.x,pt.y-tapCand.y)>10)tapCand.moved=true;
+  }
 });
-cvEl.addEventListener('pointerup',async()=>{
+cvEl.addEventListener('pointerup',async e=>{
+  if(dragAdj&&e.pointerId===dragAdj.id){
+    dragAdj=null;
+    redraw();saveSoon();updateHistBtns();syncAdjPanel();
+    return;
+  }
+  if(tapCand&&e.pointerId===tapCand.id){
+    const tap=tapCand;tapCand=null;
+    if(!tap.moved&&Date.now()-tap.t<600&&!tool&&!moveMode){
+      const xNorm=FLIP()?1000-tap.x/tap.w*1000:tap.x/tap.w*1000;
+      const yNorm=tap.y/tap.h*1000;
+      const i=bubbleAtPoint(pages[cur].bubbles,xNorm,yNorm);
+      if(i>=0)selectBubble(i);
+      else closeAdjPanel();
+    }
+    return;
+  }
   if(!drag)return;
   const r=cvEl.getBoundingClientRect();
   const sx=cvEl.width/r.width,sy=cvEl.height/r.height;
@@ -2453,7 +2710,10 @@ cvEl.addEventListener('pointerup',async()=>{
   updateHistBtns();
   saveSoon();
 });
-cvEl.addEventListener('pointercancel',hideSel);
+cvEl.addEventListener('pointercancel',e=>{
+  hideSel();tapCand=null;
+  if(dragAdj&&e.pointerId===dragAdj.id){dragAdj=null;redraw();saveSoon();}
+});
 
 /* ---------- التصدير ---------- */
 $('savep').onclick=async()=>{
