@@ -207,7 +207,7 @@ canvas{width:100%;display:block;background:#fff}
   <h3><span class="num">1</span> الإعدادات</h3>
   <label for="key">مفاتيح Gemini API (بتتحفظ على جهازك بس)</label>
   <textarea id="key" class="keys" rows="3" placeholder="الصق كل مفتاح في سطر لوحده" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="مفاتيح Gemini API، كل مفتاح في سطر"></textarea>
-  <small class="m">ممكن تضيف كذا مفتاح، كل مفتاح في سطر. لو مفتاح وصل لحده، الأداة هتنتقل تلقائيًا للمفتاح اللي بعده. مفاتيح نفس مشروع Google غالبًا بتشارك نفس حد الاستخدام، فالتبديل بينها ممكن ما يفرقش.</small>
+  <small class="m">ممكن تضيف كذا مفتاح، كل مفتاح في سطر. لو مفتاح وصل لحده، الأداة هتنتقل تلقائيًا للمفتاح اللي بعده، ولو كل المفاتيح خلصت على النموذج المختار هتجرّب نموذجًا أخف تلقائيًا من غير ما تغيّر اختيارك المحفوظ. مفاتيح نفس مشروع Google غالبًا بتشارك نفس حد الاستخدام، فالتبديل بينها ممكن ما يفرقش.</small>
   <div class="row">
     <div>
       <label for="tgt">الترجمة إلى</label>
@@ -335,6 +335,13 @@ canvas{width:100%;display:block;background:#fff}
 <script>
 const $=id=>document.getElementById(id);
 const MODEL=()=>$('model').value||'gemini-3.8-flash';
+const MODEL_CHAIN=['gemini-3.8-flash','gemini-3.5-flash','gemini-3.5-flash-lite'];
+const MODEL_LABELS={'gemini-3.8-flash':'أفضل جودة','gemini-3.5-flash':'متوازن','gemini-3.5-flash-lite':'سريع واقتصادي'};
+const modelLabel=m=>(MODEL_LABELS[m]?MODEL_LABELS[m]+' ('+m+')':m);
+function modelChainFrom(selected){
+  const i=MODEL_CHAIN.indexOf(selected);
+  return i>=0?MODEL_CHAIN.slice(i):[selected];
+}
 const FLIP=()=>$('flip').checked;
 if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
@@ -345,7 +352,8 @@ let storyNames={};
 let fileTok=0,legacySig='';
 let apiCtl=null;
 let apiKeys=[],apiKeyIndex=0;
-const apiKeyCooldown=new Map(); // رقم المفتاح -> وقت انتهاء الانتظار المؤقت
+const apiKeyCooldown=new Map(); // "النموذج|رقم المفتاح" أو "*|رقم المفتاح" للمفتاح غير الصالح -> وقت انتهاء الانتظار
+let lastGeminiDiag=null; // آخر تشخيص آمن من Gemini، من غير أي مفتاح
 const API_KEY_QUOTA_COOLDOWN_MS=10*60*1000;
 const API_KEY_INVALID_COOLDOWN_MS=60*60*1000;
 const API_KEY_SERVER_COOLDOWN_MS=2*60*1000;
@@ -369,8 +377,9 @@ function safeSet(k,v){
 
 function parseApiKeys(raw){
   const out=[],seen=new Set();
-  String(raw||'').split(/[\s,;]+/).forEach(part=>{
-    const key=part.trim();
+  String(raw||'').split(/[\s,;،|•]+/).forEach(part=>{
+    // شيل علامات الاقتباس والأقواس اللي ممكن تيجي مع اللصق، من غير ما نمس قلب المفتاح
+    const key=part.trim().replace(/^["'`([{<]+/,'').replace(/["'`)\]}>.]+$/,'');
     if(key&&!seen.has(key)){seen.add(key);out.push(key);}
   });
   return out;
@@ -378,7 +387,7 @@ function parseApiKeys(raw){
 function syncApiKeysFromInput(){
   const parsed=parseApiKeys($('key').value);
   if(parsed.join('\n')!==apiKeys.join('\n')){
-    apiKeys=parsed;apiKeyIndex=0;apiKeyCooldown.clear();
+    apiKeys=parsed;apiKeyIndex=0;apiKeyCooldown.clear();lastGeminiDiag=null;
   }
   $('key').value=apiKeys.join('\n');
   safeSet('ks',apiKeys.join('\n'));
@@ -387,37 +396,65 @@ function syncApiKeysFromInput(){
 }
 function resetApiKeyRotation(){
   syncApiKeysFromInput();
-  apiKeyIndex=0;apiKeyCooldown.clear();
+  apiKeyIndex=0;apiKeyCooldown.clear();lastGeminiDiag=null;
 }
-function availableApiKey(){
+function apiKeyCoolingUntil(index,model){
+  return Math.max(apiKeyCooldown.get(model+'|'+index)||0,apiKeyCooldown.get('*|'+index)||0);
+}
+function availableApiKey(model){
   const now=Date.now();
   for(let n=0;n<apiKeys.length;n++){
     const index=(apiKeyIndex+n)%apiKeys.length;
-    if((apiKeyCooldown.get(index)||0)<=now){
+    if(apiKeyCoolingUntil(index,model)<=now){
       apiKeyIndex=index;
       return{key:apiKeys[index],index};
     }
   }
   return null;
 }
-function hasAvailableApiKeyExcept(index){
+function hasAvailableApiKeyExcept(index,model){
   const now=Date.now();
-  return apiKeys.some((_,i)=>i!==index&&(apiKeyCooldown.get(i)||0)<=now);
+  return apiKeys.some((_,i)=>i!==index&&apiKeyCoolingUntil(i,model)<=now);
 }
-function coolDownApiKey(index,ms){
-  apiKeyCooldown.set(index,Date.now()+ms);
+function hasAvailableApiKey(model){
+  const now=Date.now();
+  return apiKeys.some((_,i)=>apiKeyCoolingUntil(i,model)<=now);
+}
+function coolDownApiKey(index,ms,model){
+  apiKeyCooldown.set((model||'*')+'|'+index,Date.now()+ms);
   if(apiKeys.length>1)apiKeyIndex=(index+1)%apiKeys.length;
 }
 function redactApiKeys(text){
   let out=String(text||'');
   apiKeys.forEach(key=>{if(key)out=out.split(key).join('[مفتاح مخفي]');});
+  // تنقيح إضافي لأي مفتاح يظهر في رسالة الخطأ حتى لو مش من القائمة الحالية
+  out=out.replace(/AIza[0-9A-Za-z_-]{8,}/g,'[مفتاح مخفي]');
+  out=out.replace(/((?:api[_-]?key|x-goog-api-key)\s*[:=]\s*)\S+/gi,'$1[مفتاح مخفي]');
   return out;
 }
 function isApiKeyError(status,message){
   if(status===401||status===403)return true;
   return status===400&&/api[_ -]?key|API_KEY_INVALID|invalid.*key|key.*invalid|permission denied|unauthenticated/i.test(message||'');
 }
-
+function classifyGeminiError(status,message,errorStatus){
+  const msg=String(message||''),code=String(errorStatus||'');
+  if(status===429||/RESOURCE_EXHAUSTED/i.test(code)||/quota|rate limit|resource exhausted|too many requests/i.test(msg))return'quota';
+  if(status===404||/NOT_FOUND/i.test(code)||(/model/i.test(msg)&&/not found|not supported|does not exist|unavailable|not available/i.test(msg)))return'model';
+  if(/model/i.test(msg)&&/permission|not allowed|access denied|not permitted/i.test(msg))return'model';
+  if(isApiKeyError(status,msg)||/PERMISSION_DENIED|UNAUTHENTICATED/i.test(code))return'invalid';
+  if(status>=500||/UNAVAILABLE|INTERNAL/i.test(code))return'server';
+  return'other';
+}
+function geminiDiagText(diag){
+  if(!diag)return'';
+  const bits=[];
+  if(diag.status)bits.push('HTTP '+diag.status);
+  if(diag.model)bits.push('النموذج '+diag.model);
+  if(diag.keyIndex!=null&&apiKeys.length>1)bits.push('المفتاح '+(diag.keyIndex+1));
+  let out=bits.length?' آخر رد من Gemini: '+bits.join('، ')+'.':'';
+  if(diag.message)out+=' سبب Gemini: «'+redactApiKeys(diag.message).replace(/\s+/g,' ').trim().slice(0,220)+'»';
+  return out;
+}
 /* ---------- القاموس ---------- */
 const DEF_GLOSS=`English | العربي | Italiano
 Mickey Mouse | ميكي ماوس | Topolino
@@ -997,111 +1034,152 @@ function parseJSON(raw){
   }
 }
 async function askGemini(prompt,b64,schema){
-  const url='https://generativelanguage.googleapis.com/v1beta/models/'+MODEL()+':generateContent';
   if(!apiKeys.length)syncApiKeysFromInput();
   if(!apiKeys.length)throw new Error('ادخل مفتاح Gemini واحد على الأقل');
-  let useSchema=schema||null,timeoutRetries=0,parseRetries=0;
-  let lastReason='',serverFailures=0,serverKeyIndex=-1;
-  const maxAttempts=Math.min(24,Math.max(6,apiKeys.length*4+2));
-  for(let a=0;a<maxAttempts;a++){
-    if(stopFlag)throw new Error('تم الإيقاف');
-    const entry=availableApiKey();
-    if(!entry)break;
-    let r,j;
-    const parts=[{text:prompt}];
-    if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
-    const generationConfig={responseMimeType:'application/json'};
-    if(useSchema)generationConfig.responseSchema=useSchema;
-    try{
-      const ctl=typeof AbortController!=='undefined'?new AbortController():null;
-      apiCtl=ctl;
-      const timer=ctl?setTimeout(()=>ctl.abort(),180000):null;
-      try{
-        r=await fetch(url,{
-          method:'POST',
-          headers:{'Content-Type':'application/json','x-goog-api-key':entry.key},
-          body:JSON.stringify({contents:[{parts}],generationConfig}),
-          signal:ctl?ctl.signal:undefined
-        });
-      }finally{if(timer)clearTimeout(timer);if(apiCtl===ctl)apiCtl=null;}
-      j=await r.json().catch(()=>({}));
-    }catch(e){
+  const models=modelChainFrom(MODEL());
+  const triedModels=[];
+  let useSchema=schema||null;
+  let lastReason='',lastDiag=lastGeminiDiag;
+
+  for(let mi=0;mi<models.length;mi++){
+    const model=models[mi];
+    const url='https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent';
+    let timeoutRetries=0,parseRetries=0,serverFailures=0,serverKeyIndex=-1,modelReason='';
+    const maxAttempts=Math.min(24,Math.max(6,apiKeys.length*4+2));
+    let attempted=false;
+
+    for(let a=0;a<maxAttempts;a++){
       if(stopFlag)throw new Error('تم الإيقاف');
-      if(e&&e.name==='AbortError'&&++timeoutRetries>2)throw new Error('الخدمة أخدت وقت طويل قوي، جرب تاني أو اختار نموذج أسرع.');
-      lastReason='network';
-      $('log').textContent='مشكلة اتصال، إعادة المحاولة...';
-      await sleep(5000*(a+1));continue;
-    }
-    if(r.ok){
-      const cand=j.candidates&&j.candidates[0];
-      if(j.promptFeedback&&j.promptFeedback.blockReason)throw new Error('الخدمة رفضت الصفحة دي ('+j.promptFeedback.blockReason+')');
-      if(!cand)throw new Error('الخدمة رفضت الصفحة دي');
-      if(cand.finishReason&&cand.finishReason!=='STOP'){
-        if(cand.finishReason==='MAX_TOKENS'&&parseRetries++<1){$('log').textContent='الرد اتقص، إعادة المحاولة...';continue;}
-        throw new Error('الخدمة وقفت الرد ('+cand.finishReason+')');
-      }
-      if(!cand.content||!cand.content.parts)throw new Error('الخدمة رفضت الصفحة دي');
+      const entry=availableApiKey(model);
+      if(!entry)break;
+      attempted=true;
+      if(!triedModels.includes(model))triedModels.push(model);
+      let r,j;
+      const parts=[{text:prompt}];
+      if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
+      const generationConfig={responseMimeType:'application/json'};
+      if(useSchema)generationConfig.responseSchema=useSchema;
       try{
-        // صفحة الترجمة والمراجعة بيرجعوا كائن {items,new_names}
-        return parseJSON(cand.content.parts.map(p=>p.text||'').join(''));
+        const ctl=typeof AbortController!=='undefined'?new AbortController():null;
+        apiCtl=ctl;
+        const timer=ctl?setTimeout(()=>ctl.abort(),180000):null;
+        try{
+          r=await fetch(url,{
+            method:'POST',
+            headers:{'Content-Type':'application/json','x-goog-api-key':entry.key},
+            body:JSON.stringify({contents:[{parts}],generationConfig}),
+            signal:ctl?ctl.signal:undefined
+          });
+        }finally{if(timer)clearTimeout(timer);if(apiCtl===ctl)apiCtl=null;}
+        j=await r.json().catch(()=>({}));
       }catch(e){
-        if(parseRetries++<1){$('log').textContent='رد غير مكتمل، إعادة المحاولة...';continue;}
-        throw e;
+        if(stopFlag)throw new Error('تم الإيقاف');
+        if(e&&e.name==='AbortError'&&++timeoutRetries>2)throw new Error('الخدمة أخدت وقت طويل قوي على نموذج '+modelLabel(model)+'، جرب تاني أو اختار نموذج أسرع.'+geminiDiagText(lastDiag));
+        lastReason=modelReason='network';
+        $('log').textContent='مشكلة اتصال، إعادة المحاولة...';
+        await sleep(5000*(a+1));continue;
       }
-    }
-    const apiMessage=redactApiKeys((j.error&&j.error.message)||'');
-    if(r.status===400&&useSchema&&/schema|responseMimeType|responseSchema/i.test(apiMessage)){
-      // بعض النماذج أو الإصدارات قد لا تقبل المخطط؛ نعيد المحاولة مرة بدونه
-      useSchema=null;continue;
-    }
-    if(r.status===429){
-      lastReason='quota';
-      const hasNext=hasAvailableApiKeyExcept(entry.index);
-      coolDownApiKey(entry.index,API_KEY_QUOTA_COOLDOWN_MS);
-      if(hasNext){
-        const next=availableApiKey();
-        $('log').textContent='المفتاح '+(entry.index+1)+' وصل لحد الاستخدام، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
-        await sleep(800);
+      if(r.ok){
+        const cand=j.candidates&&j.candidates[0];
+        if(j.promptFeedback&&j.promptFeedback.blockReason)throw new Error('الخدمة رفضت الصفحة دي ('+j.promptFeedback.blockReason+')');
+        if(!cand)throw new Error('الخدمة رفضت الصفحة دي');
+        if(cand.finishReason&&cand.finishReason!=='STOP'){
+          if(cand.finishReason==='MAX_TOKENS'&&parseRetries++<1){$('log').textContent='الرد اتقص، إعادة المحاولة...';continue;}
+          throw new Error('الخدمة وقفت الرد ('+cand.finishReason+')');
+        }
+        if(!cand.content||!cand.content.parts)throw new Error('الخدمة رفضت الصفحة دي');
+        try{
+          // صفحة الترجمة والمراجعة بيرجعوا كائن {items,new_names}
+          return parseJSON(cand.content.parts.map(p=>p.text||'').join(''));
+        }catch(e){
+          if(parseRetries++<1){$('log').textContent='رد غير مكتمل، إعادة المحاولة...';continue;}
+          throw e;
+        }
       }
-      continue;
-    }
-    if(isApiKeyError(r.status,apiMessage)){
-      lastReason='invalid';
-      const hasNext=hasAvailableApiKeyExcept(entry.index);
-      coolDownApiKey(entry.index,API_KEY_INVALID_COOLDOWN_MS);
-      if(hasNext){
-        const next=availableApiKey();
-        $('log').textContent='المفتاح '+(entry.index+1)+' مش شغال أو مش مسموح له، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
-        await sleep(500);
+      const apiMessage=redactApiKeys((j.error&&j.error.message)||'');
+      const reason=classifyGeminiError(r.status,apiMessage,j.error&&j.error.status);
+      lastDiag=lastGeminiDiag={status:r.status,reason,message:apiMessage,model,keyIndex:entry.index};
+      if(r.status===400&&useSchema&&/schema|responseMimeType|responseSchema/i.test(apiMessage)){
+        // بعض النماذج أو الإصدارات قد لا تقبل المخطط؛ نعيد المحاولة مرة بدونه
+        useSchema=null;continue;
+      }
+      lastReason=modelReason=reason;
+      if(reason==='quota'){
+        const hasNext=hasAvailableApiKeyExcept(entry.index,model);
+        coolDownApiKey(entry.index,API_KEY_QUOTA_COOLDOWN_MS,model);
+        if(hasNext){
+          const next=availableApiKey(model);
+          $('log').textContent='المفتاح '+(entry.index+1)+' وصل لحد الاستخدام على نموذج '+modelLabel(model)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
+          await sleep(800);
+          continue;
+        }
+        break; // كل المفاتيح استُنفدت على هذا النموذج -> نموذج أخف
+      }
+      if(reason==='invalid'){
+        const hasNext=hasAvailableApiKeyExcept(entry.index,model);
+        coolDownApiKey(entry.index,API_KEY_INVALID_COOLDOWN_MS,'*');
+        if(hasNext){
+          const next=availableApiKey(model);
+          $('log').textContent='المفتاح '+(entry.index+1)+' مش شغال أو مش مسموح له، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
+          await sleep(500);
+          continue;
+        }
+        break;
+      }
+      if(reason==='model'){
+        // النموذج نفسه غير متاح/غير مسموح لهذا المشروع؛ المفتاح مش غلطان
+        break;
+      }
+      if(reason==='server'){
+        if(serverKeyIndex!==entry.index){serverKeyIndex=entry.index;serverFailures=0;}
+        serverFailures++;
+        const hasNext=hasAvailableApiKeyExcept(entry.index,model);
+        if(serverFailures>=2&&hasNext){
+          coolDownApiKey(entry.index,API_KEY_SERVER_COOLDOWN_MS,model);
+          const next=availableApiKey(model);
+          $('log').textContent='خدمة Gemini مضغوطة على المفتاح '+(entry.index+1)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
+          serverKeyIndex=-1;serverFailures=0;
+          await sleep(1000);
+          continue;
+        }
+        if(serverFailures>=3)break; // ضغط متكرر على نفس النموذج -> نموذج أخف
+        $('log').textContent='خدمة Gemini مضغوطة دلوقتي على نموذج '+modelLabel(model)+'، إعادة المحاولة بعد شوية...';
+        await sleep(8000*serverFailures);
         continue;
       }
-      break;
+      throw new Error(('خطأ من Gemini على نموذج '+modelLabel(model)+'.'+geminiDiagText(lastDiag)).slice(0,500));
     }
-    if(r.status>=500){
-      lastReason='server';
-      if(serverKeyIndex!==entry.index){serverKeyIndex=entry.index;serverFailures=0;}
-      serverFailures++;
-      const hasNext=hasAvailableApiKeyExcept(entry.index);
-      if(serverFailures>=2&&hasNext){
-        coolDownApiKey(entry.index,API_KEY_SERVER_COOLDOWN_MS);
-        const next=availableApiKey();
-        $('log').textContent='خدمة Gemini مضغوطة على المفتاح '+(entry.index+1)+'، بنجرّب المفتاح '+((next?next.index:entry.index)+1)+'...';
-        serverKeyIndex=-1;serverFailures=0;
-        await sleep(1000);
-      }else{
-        $('log').textContent='خدمة Gemini مضغوطة دلوقتي، إعادة المحاولة بعد شوية...';
-        await sleep(10000*Math.min(serverFailures,3));
-      }
-      continue;
-    }
-    throw new Error((apiMessage||('خطأ '+r.status)).slice(0,300));
-  }
-  if(lastReason==='quota')throw new Error('كل مفاتيح Gemini وصلت لحد الاستخدام الحالي. استنى شوية، أو غيّر النموذج لنموذج أخف، أو ضيف مفتاح من مشروع له حد مستقل.');
-  if(lastReason==='invalid')throw new Error('كل مفاتيح Gemini المدخلة مش شغالة أو مش مسموح لها. راجع المفاتيح وصلاحيات المشروع.');
-  if(lastReason==='server')throw new Error('خدمة Gemini مضغوطة دلوقتي على كل المحاولات. استنى شوية وجرب تاني، أو غيّر النموذج.');
-  throw new Error('الخدمة مشغولة، جرب بعد شوية.');
-}
 
+    if(stopFlag)throw new Error('تم الإيقاف');
+    const nextModel=models[mi+1];
+    if(!nextModel)break;
+    // لو مفيش مفتاح متاح أصلًا على النموذج الحالي (استنفاد من صفحة سابقة في نفس التشغيل)
+    // لكن فيه مفاتيح متاحة على النموذج الأخف، ننتقل له من غير طلبات مهدرة.
+    if(!attempted&&hasAvailableApiKey(nextModel)){
+      if(!modelReason)modelReason=lastReason||'quota';
+      lastReason=modelReason;
+    }
+    const canFallback=(modelReason==='quota'||modelReason==='model'||modelReason==='server')&&hasAvailableApiKey(nextModel);
+    if(!canFallback)break;
+    apiKeyIndex=0;
+    const why=modelReason==='quota'
+      ?'كل المفاتيح وصلت لحد الاستخدام على نموذج '+modelLabel(model)
+      :modelReason==='model'
+        ?'نموذج '+modelLabel(model)+' مش متاح أو مش مسموح له'
+        :'خدمة Gemini مضغوطة على نموذج '+modelLabel(model);
+    $('log').textContent=why+'، بننتقل تلقائيًا لنموذج أخف: '+modelLabel(nextModel)+'...';
+    await sleep(800);
+  }
+
+  const diag=geminiDiagText(lastDiag);
+  const tried=triedModels.length?' النماذج اللي اتجرّبت: '+triedModels.join(' ثم ')+'.':'';
+  if(lastReason==='quota')throw new Error('كل مفاتيح Gemini وصلت لحد الاستخدام الحالي على النماذج المتاحة.'+tried+' استنى شوية، أو ضيف مفتاح من مشروع له حد مستقل. لو المفاتيح من نفس المشروع فهي غالبًا بتشارك نفس الحد.'+diag);
+  if(lastReason==='invalid')throw new Error('كل مفاتيح Gemini المدخلة مش شغالة أو مش مسموح لها. راجع المفاتيح وصلاحيات المشروع، واتأكد إن كل مفتاح في سطر لوحده من غير كلام حواليه.'+diag);
+  if(lastReason==='model')throw new Error('النموذج المختار والنماذج الأخف اللي اتجرّبت مش متاحة أو مش مسموح لها لهذا المشروع.'+tried+' جرّب تختار نموذجًا تاني من الإعدادات أو راجع صلاحيات المشروع.'+diag);
+  if(lastReason==='server')throw new Error('خدمة Gemini مضغوطة دلوقتي على كل المحاولات.'+tried+' استنى شوية وجرب تاني.'+diag);
+  if(lastReason==='network')throw new Error('مشكلة اتصال بخدمة Gemini، جرب تاني بعد شوية.'+diag);
+  throw new Error('الخدمة مشغولة، جرب بعد شوية.'+diag);
+}
 function normBox(box){
   if(!Array.isArray(box)||box.length<4)return null;
   let[y1,x1,y2,x2]=box.slice(0,4).map(Number);
