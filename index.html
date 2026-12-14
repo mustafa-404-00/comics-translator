@@ -338,6 +338,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/p
 let src=null,sig='',store={},storeKey='',pages=[],cur=0;
 let base=null,orig=null,origCanvas=null,hl=-1,busy=false,stopFlag=false,tm=null,saveTm=null;
 let tool=null,drag=null,CURF=null,zoomI=0;
+let storyNames={};
 const cache=new Map();
 
 /* ---------- القاموس ---------- */
@@ -365,24 +366,90 @@ Grandma Duck | الجدة بطة | Nonna Papera
 Gladstone Gander | محظوظ | Gastone
 Gyro Gearloose | عبقرينو | Archimede Pitagorico
 Fethry Duck | فكري | Paperoga
-Gus Goose | — | Ciccio
-Della Duck | ديلا | Della
-Ludwig Von Drake | — | Pico de Paperis
+Gus Goose | لوز | Ciccio
+Della Duck | مرمر | Della
+Ludwig Von Drake | فركوك | Pico de Paperis
 Paperinik | سوبر بطوط | Paperinik
 Super Goof | سوبر بندق | Super Pippo
-Paperinika | — | Paperinika
+Paperinika | سوبر زيزي | Paperinika
 Beagle Boys | عصابة القناع الأسود | Banda Bassotti
 Beagle Boy 176-167 | المقنع 176 | 176-167
 Beagle Boy 176-671 | المقنع 671 | 176-671
 Beagle Boy 176-761 | المقنع 761 | 176-761
-Magica De Spell | الساحرة | Amelia
+Magica De Spell | الساحرة سونيا | Amelia
 Flintheart Glomgold | دهبان الطماع | Cuordipietra Famedoro
-John D. Rockerduck | روكردك | Rockerduck
-The Big Bad Wolf | الذئب الشرير | Ezechiele Lupo`;
+John D. Rockerduck | فضة | Rockerduck
+The Big Bad Wolf | الذئب الشرير | Ezechiele Lupo
+Uncle Scrooge | عم دهب | Zio Paperone
+Duck Avenger | سوبر بطوط | Paperinik
+Morty Fieldmouse | فرح | Tip
+Ferdie Fieldmouse | مرح | Tap
+April Duck | فيفي | Ely
+May Duck | تيتي | Emy
+June Duck | ريري | Evy
+Emily Quackfaster | الآنسة سريعة | —
+Goldie O'Gilt | دهوبة | Doretta Doremì
+Newton Gearloose | عبقر | Newton
+Helper | زيزو | Edi
+Lil Bulb | زيزو | Edi
+Gilbert Goof | عقدة | Gilberto
+Arizona Goof | أريزونا | Arizona Goof
+Eega Beeva | إيجا بيفا | Eega Beeva
+Emil Eagle | عدس أبو جبة | Filo Sganga
+Sylvester Shyster | شاطر المحامي | —
+Trudy Van Tubb | ترودي | Trudy
+Ellsworth | إلسورث | Ellsworth
+Eurasia Toft | يوراسيا | Eurasia Toft
+Moby Duck | القبطان موبي | Moby Duck
+Neighbor Jones | الجار جونز | Jones
+Witch Hazel | الساحرة هيزل | Nocciola
+Madam Mim | الساحرة ميم | Maga Magò
+The Black Knight | الفارس الأسود | Arpin Lusène
+José Carioca | خوسيه | José Carioca
+Panchito Pistoles | بانشيتو | Panchito
+Clara Cluck | كلارا | Clara Cluck
+Figaro | فيجارو | Figaro
+Hortense McDuck | قرنفلة | Ortensia de' Paperoni
+Matilda McDuck | ماتيلدا | Matilda de' Paperoni
+Quackmore Duck | فرفر | Quackmore Duck
+Eider Duck | برقوق | Eider Duck
+Daphne Duck | نوسة | Daphne Duck
+Cornelius Coot | الجد كورنيليوس | Cornelius Coot
+Duckburg | مدينة البط | Paperopoli
+Mouseton | مدينة الفئران | Topolinia
+Money Bin | خزنة عم دهب | Deposito
+Junior Woodchucks | الأشبال | Giovani Marmotte
+Number One Dime | قرش الحظ | Numero Uno`;
 
+const GLOSS_VER='2';
 function loadGloss(){
   const v=localStorage.getItem('g2');
-  $('gloss').value=v!==null?v:DEF_GLOSS;
+  if(v===null){$('gloss').value=DEF_GLOSS;return;}
+  if(localStorage.getItem('gver')===GLOSS_VER){$('gloss').value=v;return;}
+  // دمج الشخصيات الجديدة في قاموس المستخدم من غير ما نمسح تعديلاته
+  const lines=v.split('\n');
+  const byEn=new Map();
+  lines.forEach((line,i)=>{
+    const c=line.split('|').map(x=>x.trim());
+    if(c.length>=3&&c[0])byEn.set(c[0].toLowerCase(),i);
+  });
+  DEF_GLOSS.split('\n').slice(1).forEach(line=>{
+    const c=line.split('|').map(x=>x.trim());
+    if(c.length<3)return;
+    const idx=byEn.get(c[0].toLowerCase());
+    if(idx===undefined){lines.push(line);return;}
+    const cur=lines[idx].split('|').map(x=>x.trim());
+    let changed=false;
+    for(let k=1;k<3;k++){
+      if((!cur[k]||/^[—–-]+$/.test(cur[k]))&&c[k]&&!/^[—–-]+$/.test(c[k])){
+        cur[k]=c[k];changed=true;
+      }
+    }
+    if(changed)lines[idx]=cur.join(' | ');
+  });
+  $('gloss').value=lines.join('\n');
+  localStorage.setItem('g2',$('gloss').value);
+  localStorage.setItem('gver',GLOSS_VER);
 }
 function parseGloss(){
   const rows=[],seen=new Set();
@@ -407,6 +474,7 @@ $('gloss').addEventListener('input',()=>{
 });
 $('glossReset').onclick=()=>{
   $('gloss').value=DEF_GLOSS;localStorage.setItem('g2',DEF_GLOSS);
+  localStorage.setItem('gver',GLOSS_VER);
   $('glossInfo').textContent=parseGloss().length+' شخصية';
 };
 
@@ -530,16 +598,42 @@ function finalText(s){
   return t;
 }
 
+function loadStoryNames(){
+  try{
+    const all=JSON.parse(localStorage.getItem('ct_names')||'{}');
+    storyNames=all[(src&&src.name)||'comic']||{};
+  }catch(_){storyNames={};}
+}
+function saveStoryNames(list){
+  if(!Array.isArray(list)||!list.length)return;
+  let added=0;
+  list.forEach(n=>{
+    const o=String(n&&n.original||'').trim(),a=String(n&&n.arabic||'').trim();
+    if(o&&a&&!storyNames[o]){storyNames[o]=a;added++;}
+  });
+  if(!added)return;
+  try{
+    const all=JSON.parse(localStorage.getItem('ct_names')||'{}');
+    all[(src&&src.name)||'comic']=storyNames;
+    localStorage.setItem('ct_names',JSON.stringify(all));
+  }catch(_){}
+}
 function glossaryPrompt(T){
   const rows=parseGloss();
   if(!rows.length)return '';
   return `\nCharacter names glossary (English | Arabic | Italian). If a character appears under ANY name found in a row (in any of the three columns, with spelling variations), you MUST write that character's name in ${T} exactly as written in the ${T} column of that row. If that cell is empty, keep the name as it appears (transliterate it into Arabic script if the target is Arabic). Never invent another name for these characters:\n`+
     rows.map(r=>`${r.en||'-'} | ${r.ar||'-'} | ${r.it||'-'}`).join('\n')+
-    `\nFor any character not in the glossary, transliterate or keep the name consistently.`;
+    (T==='Arabic'
+      ? `\nFor any character NOT in the glossary who is named in the story, invent an Arabic name for them in the Nahdet Misr magazine style, the way the magazine named بطوط and بندق and عبقرينو: a short, funny, memorable Arabic name drawn from the character's trait, job, species or appearance (for example a greedy merchant could be «طماع أفندي», a fast runner «سريع», twin sisters a rhyming pair). Never leave a named character with a raw foreign transliteration when a natural Arabic magazine name fits; only keep a transliteration for famous real people or places. Use the invented name consistently every time that character is mentioned.`
+      : `\nFor any character not in the glossary, transliterate or keep the name consistently.`)+
+    (Object.keys(storyNames).length
+      ? `\nNames already invented for characters in THIS story. Use them exactly and never rename these characters:\n`+
+        Object.entries(storyNames).map(([o,a])=>`${o} = ${a}`).join('\n')
+      : '');
 }
 function translationStyle(t,T){
   if(t!=='ar')return `natural, idiomatic ${T} as a professional comic translator would write it, matching each character's tone and humour. Not word for word. Keep it concise enough to fit the bubble.`;
-  return `Write Arabic in the spirit of Nahdet Misr's classic Disney comics (ميكي وبطوط): lively, clear, simplified Modern Standard Arabic (فصحى مبسطة رشيقة) that a child reads easily and an adult enjoys. Not stiff schoolbook Arabic and not heavy Egyptian dialect; at most a very light colloquial flavour in a joke when it sounds completely natural. Translate the meaning, humour and rhythm, never word-for-word. Replace idioms, puns and exclamations with natural Arabic equivalents that land the same joke. Keep each bubble concise enough to fit: cut filler, but never cut plot information, names, numbers or the punchline. Keep numbers and currency as in the original. Use Arabic punctuation (؟ ، ؛ ! …) attached to the preceding word. Avoid diacritics except for a rare word that would otherwise be misread. Match each voice without caricature: Mickey warm and optimistic; Donald excitable and quick-tempered; Scrooge (عم دهب) commanding and money-obsessed; Huey, Dewey and Louie clever and energetic; Goofy kind and naive; Daisy poised; Gyro inventive. Keep forms of address, pronouns and grammatical gender consistent with the context. For signs and titles be brief. For sound effects use a short Arabic sound such as «طاخ!» or «بوم!» when appropriate. Hesitation sounds such as Um, Uh or Er are fillers, never names: render them as «أمم...» or «آه...». Preserve date markers such as B.C. and A.D. (قبل الميلاد / ميلادية). Translate nicknames naturally, for example a rhyming villain is «رجل القوافي», not a literal participle. Keep every introduced name spelled the same way throughout.`;
+  return `Write Arabic in the spirit of Nahdet Misr's classic Disney comics (ميكي وبطوط): lively, clear, simplified Modern Standard Arabic (فصحى مبسطة رشيقة) that a child reads easily and an adult enjoys. Not stiff schoolbook Arabic and not heavy Egyptian dialect; at most a very light colloquial flavour in a joke when it sounds completely natural. Translate the meaning, humour and rhythm, never word-for-word. Replace idioms, puns and exclamations with natural Arabic equivalents that land the same joke. Keep each bubble concise enough to fit: cut filler, but never cut plot information, names, numbers or the punchline. Keep numbers and currency as in the original. Use Arabic punctuation (؟ ، ؛ ! …) attached to the preceding word. Avoid diacritics except for a rare word that would otherwise be misread. Match each voice without caricature: Mickey warm and optimistic; Donald excitable and quick-tempered; Scrooge (عم دهب) commanding and money-obsessed; Huey, Dewey and Louie clever and energetic; Goofy kind and naive; Daisy poised; Gyro inventive. Keep forms of address, pronouns and grammatical gender consistent with the context. For signs and titles be brief. For sound effects use a short Arabic sound such as «طاخ!» or «بوم!» when appropriate. Hesitation sounds such as Um, Uh or Er are fillers, never names: render them as «أمم...» or «آه...». Preserve date markers such as B.C. and A.D. (قبل الميلاد / ميلادية). Translate nicknames naturally, for example a rhyming villain is «رجل القوافي», not a literal participle. Keep every introduced name spelled the same way throughout. Children's magazine decorum is mandatory: never translate religious or profane exclamations literally. Forbidden renderings include «حق السماء», «والجحيم», «يا إلهي», «بحق الله», «اللعنة», «تبًا», swearing of any kind, and using «الشيطان» as an exclamation or insult. Render exclamations such as Heavens, Good heavens, Gosh, Gee, Oh my God, Damn or Hell with mild neutral magazine exclamations that fit the emotion: «يا خبر!», «يا سلام!», «عجبًا!», «يا للعجب!», «مستحيل!», «يا ويلي!», «أف!». Soften insults into playful wording such as «يا مشاغب» or «يا كسول», never add religious references that the plot does not need, and replace alcohol or tobacco references with neutral equivalents when the plot allows.`;
 }
 function contextPrompt(prev){
   if(!prev||!prev.length)return '';
@@ -572,9 +666,14 @@ const PAGE_SCHEMA={type:'ARRAY',items:{type:'OBJECT',properties:{
   speaker:{type:'STRING'},order:{type:'INTEGER'},uncertain:{type:'BOOLEAN'},
   text:{type:'STRING'},tr:{type:'STRING'}
 },required:['box','bubble_box','lines','kind','speaker','order','uncertain','text','tr']}};
-const POLISH_SCHEMA={type:'ARRAY',items:{type:'OBJECT',properties:{
-  i:{type:'INTEGER'},tr:{type:'STRING'}
-},required:['i','tr']}};
+const POLISH_SCHEMA={type:'OBJECT',properties:{
+  items:{type:'ARRAY',items:{type:'OBJECT',properties:{
+    i:{type:'INTEGER'},tr:{type:'STRING'}
+  },required:['i','tr']}},
+  new_names:{type:'ARRAY',items:{type:'OBJECT',properties:{
+    original:{type:'STRING'},arabic:{type:'STRING'}
+  },required:['original','arabic']}}
+},required:['items','new_names']};
 function buildPolishPrompt(items,prev){
   const t=TGT(),T=LANGNAME[t];
   const list=items.map((b,i)=>({i,kind:b.kind,speaker:b.speaker||'',original:b.text,draft:b.tr,
@@ -582,7 +681,7 @@ function buildPolishPrompt(items,prev){
     bubble_width:b.bubbleBox?Math.round(b.bubbleBox[3]-b.bubbleBox[1]):null,
     bubble_height:b.bubbleBox?Math.round(b.bubbleBox[2]-b.bubbleBox[0]):null}));
   return `You are the final comic editor revising one translated page. The target language is ${T}.
-Revise ONLY the translation of each item. Return every item once, with the same i, in the same order. Do not add, remove, merge or split items.
+Revise ONLY the translation of each item. Return an object with items (every item once, with the same i, in the same order; do not add, remove, merge or split items) and new_names: every named character in this page who is NOT in the glossary and NOT in the story names list, with original = their name as written in the original and arabic = the invented Arabic magazine name you used for them in the translation. If there are none, new_names is an empty array.
 For each item, check the draft against the original: meaning, who is speaking to whom, pronouns and gender, names, numbers, negation, humour and punchline. Fix anything literal, stiff, ambiguous or wrong. ${translationStyle(t,T)}
 Caption and recap boxes may be condensed by up to about 20% to fit comfortably, keeping every plot fact and name; speech bubbles must not lose meaning. Bubble fit matters: bubble_width and bubble_height are relative to a 1000x1000 page. Prefer a translation no longer than the draft; shorten it when the bubble is narrow or the draft is wordy, without losing information or the joke. A short bubble should stay short.
 Read all items together as one scene before revising, so replies and running jokes connect.${contextPrompt(prev)}${glossaryPrompt(T)}
@@ -626,7 +725,7 @@ $('file').onchange=async e=>{
     const f0=fs[0],name=f0.name.toLowerCase();
     if(name.endsWith('.pdf')){
       const pdf=await pdfjsLib.getDocument({data:await f0.arrayBuffer()}).promise;
-      src={type:'pdf',pdf,n:pdf.numPages,name:f0.name};
+      src={type:'pdf',pdf,n:pdf.numPages,name:f0.name};loadStoryNames();
       sig=f0.name+'|'+f0.size+'|'+f0.lastModified;
     }else if(/\.(cbz|cbr|zip|rar)$/.test(name)){
       let zip;
@@ -636,12 +735,12 @@ $('file').onchange=async e=>{
         .filter(k=>!zip.files[k].dir&&/\.(jpe?g|png|webp|gif|bmp)$/i.test(k)&&!/__MACOSX/.test(k))
         .sort(natural);
       if(!names.length)throw new Error('مفيش صور جوه الملف.');
-      src={type:'zip',zip,names,n:names.length,name:f0.name};
+      src={type:'zip',zip,names,n:names.length,name:f0.name};loadStoryNames();
       sig=f0.name+'|'+f0.size+'|'+f0.lastModified;
     }else{
       const imgs=fs.filter(f=>f.type.startsWith('image/')).sort((a,b)=>natural(a.name,b.name));
       if(!imgs.length)throw new Error('نوع الملف مش مدعوم.');
-      src={type:'img',files:imgs,n:imgs.length,name:imgs.length>1?'comic':imgs[0].name};
+      src={type:'img',files:imgs,n:imgs.length,name:imgs.length>1?'comic':imgs[0].name};loadStoryNames();
       sig=imgs.map(f=>f.name+f.size).join('|');
     }
     $('from').value=1;$('to').value=src.n;
@@ -844,7 +943,9 @@ async function translateOne(s,key){
     try{
       $('log').textContent='مراجعة ترجمة صفحة '+s.no+'...';
       const polished=await askGemini(key,buildPolishPrompt(polishItems,prev),null,POLISH_SCHEMA);
-      (polished||[]).forEach(p=>{
+      const polishedItems=Array.isArray(polished)?polished:(polished&&polished.items)||[];
+      if(polished&&!Array.isArray(polished))saveStoryNames(polished.new_names);
+      polishedItems.forEach(p=>{
         const it=polishItems[Number(p&&p.i)];
         if(it&&p.tr&&String(p.tr).trim())it.tr=fix(p.tr);
       });
