@@ -104,12 +104,32 @@ small.m{color:var(--mut)}
       <label>جودة الصفحة</label>
       <select id="qual">
         <option value="1600">عادية (أسرع)</option>
-        <option value="2200">عالية</option>
+        <option value="2200">عالية (موصى بها)</option>
+        <option value="2800">قصوى (أدق للنص الصغير)</option>
+      </select>
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>نموذج Gemini</label>
+      <select id="model">
+        <option value="gemini-3.8-flash">أفضل جودة</option>
+        <option value="gemini-3.5-flash">متوازن</option>
+        <option value="gemini-3.5-flash-lite">سريع واقتصادي</option>
+      </select>
+    </div>
+    <div>
+      <label>طريقة الترجمة</label>
+      <select id="tmode">
+        <option value="best">أفضل نتيجة (مراجعة إضافية)</option>
+        <option value="fast">سريعة (مرة واحدة)</option>
       </select>
     </div>
   </div>
   <label>خط الكتابة الافتراضي</label>
   <select id="dfont"></select>
+  <label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" id="flip" checked style="width:auto"> قلب الصفحة أفقيًا للقراءة العربية من اليمين لليسار</label>
+  <small class="m">بيقلب ترتيب الكادرات والفقاعات زي الطبعات العربية، والنص المترجم نفسه بيظهر مقروء طبيعي.</small>
   <label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" id="caps" checked style="width:auto"> حروف كبيرة (للإنجليزي والإيطالي)</label>
   <details style="margin-top:10px">
     <summary>📖 قاموس الشخصيات</summary>
@@ -195,8 +215,9 @@ small.m{color:var(--mut)}
   <button id="zoom"><i>🔍</i><span>×1</span></button>
 </nav>
 <script>
-const MODEL='gemini-3.5-flash-lite';
 const $=id=>document.getElementById(id);
+const MODEL=()=>$('model').value||'gemini-3.8-flash';
+const FLIP=()=>$('flip').checked;
 pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
 let src=null,sig='',store={},storeKey='',pages=[],cur=0;
@@ -349,13 +370,21 @@ function hideViewer(){
 /* ---------- إعدادات عامة ---------- */
 $('key').value=localStorage.getItem('k')||'';
 $('tgt').value=localStorage.getItem('tgt')||'ar';
-$('qual').value=localStorage.getItem('qual')||'1600';
+$('qual').value=localStorage.getItem('qual')||'2200';
+$('model').value=localStorage.getItem('model')||'gemini-3.8-flash';
+$('tmode').value=localStorage.getItem('tmode')||'best';
+$('flip').checked=localStorage.getItem('flip')!==null
+  ?localStorage.getItem('flip')==='1'
+  :$('tgt').value==='ar';
 $('caps').checked=localStorage.getItem('caps')!=='0';
 $('dfont').value=localStorage.getItem('dfont')||'';
 loadGloss();
 $('glossInfo').textContent=parseGloss().length+' شخصية';
 $('tgt').onchange=async()=>{localStorage.setItem('tgt',$('tgt').value);await ensureFont(defFont());if(pages.length)redraw();};
 $('qual').onchange=()=>localStorage.setItem('qual',$('qual').value);
+$('model').onchange=()=>localStorage.setItem('model',$('model').value);
+$('tmode').onchange=()=>localStorage.setItem('tmode',$('tmode').value);
+$('flip').onchange=async()=>{localStorage.setItem('flip',$('flip').checked?'1':'0');if(pages.length)await show();};
 $('dfont').onchange=async()=>{localStorage.setItem('dfont',$('dfont').value);await ensureFont(defFont());if(pages.length)redraw();};
 $('caps').onchange=()=>{localStorage.setItem('caps',$('caps').checked?'1':'0');redrawSoon();};
 const TGT=()=>$('tgt').value;
@@ -365,7 +394,16 @@ const LANGNAME={ar:'Arabic',en:'English',it:'Italian'};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const natural=(a,b)=>a.localeCompare(b,undefined,{numeric:true});
 function fix(s){
-  return String(s||'').replace(/\s+([!؟?،.:؛;…,])/g,'$1').replace(/\s+/g,' ').trim();
+  let t=String(s||'').replace(/\s+/g,' ').trim();
+  if(TGT()==='ar'){
+    t=t.replace(/\?/g,'؟').replace(/;/g,'؛')
+      .replace(/,(?=\s*[\u0600-\u06FF])/g,'،')
+      .replace(/\.{3,}/g,'…');
+  }
+  return t.replace(/\s+([!؟?،.:؛;…])/g,'$1')
+    .replace(/([،؛])(\S)/g,'$1 $2')
+    .replace(/([!؟…])(\S)/g,'$1 $2')
+    .trim();
 }
 function finalText(s){
   let t=fix(s);
@@ -373,25 +411,62 @@ function finalText(s){
   return t;
 }
 
-function buildPrompt(no,n){
-  const t=TGT(),T=LANGNAME[t];
+function glossaryPrompt(T){
   const rows=parseGloss();
-  let g='';
-  if(rows.length){
-    g=`\nCharacter names glossary (English | Arabic | Italian). If a character appears in the image under ANY name found in a row (in any of the three columns, with spelling variations), you MUST write that character's name in ${T} exactly as written in the ${T} column of that row. If the ${T} cell of that row is empty, keep the name as it appears (transliterate it into Arabic script if the target is Arabic). Never invent another name for these characters:\n`+
-      rows.map(r=>`${r.en||'-'} | ${r.ar||'-'} | ${r.it||'-'}`).join('\n')+
-      `\nFor any character not in the glossary, transliterate or keep the name consistently across the page.`;
-  }
-  const style=t==='ar'
-    ?'professional, natural Arabic in simplified Modern Standard Arabic (not word for word), matching each character\'s tone. Do not add diacritics.'
-    :`natural, idiomatic ${T} as a professional comic translator would write it, matching each character's tone. Not word for word.`;
+  if(!rows.length)return '';
+  return `\nCharacter names glossary (English | Arabic | Italian). If a character appears under ANY name found in a row (in any of the three columns, with spelling variations), you MUST write that character's name in ${T} exactly as written in the ${T} column of that row. If that cell is empty, keep the name as it appears (transliterate it into Arabic script if the target is Arabic). Never invent another name for these characters:\n`+
+    rows.map(r=>`${r.en||'-'} | ${r.ar||'-'} | ${r.it||'-'}`).join('\n')+
+    `\nFor any character not in the glossary, transliterate or keep the name consistently.`;
+}
+function translationStyle(t,T){
+  if(t!=='ar')return `natural, idiomatic ${T} as a professional comic translator would write it, matching each character's tone and humour. Not word for word. Keep it concise enough to fit the bubble.`;
+  return `Write Arabic in the spirit of Nahdet Misr's classic Disney comics (ميكي وبطوط): lively, clear, simplified Modern Standard Arabic (فصحى مبسطة رشيقة) that a child reads easily and an adult enjoys. Not stiff schoolbook Arabic and not heavy Egyptian dialect; at most a very light colloquial flavour in a joke when it sounds completely natural. Translate the meaning, humour and rhythm, never word-for-word. Replace idioms, puns and exclamations with natural Arabic equivalents that land the same joke. Keep each bubble concise enough to fit: cut filler, but never cut plot information, names, numbers or the punchline. Keep numbers and currency as in the original. Use Arabic punctuation (؟ ، ؛ ! …) attached to the preceding word. Avoid diacritics except for a rare word that would otherwise be misread. Match each voice without caricature: Mickey warm and optimistic; Donald excitable and quick-tempered; Scrooge (عم دهب) commanding and money-obsessed; Huey, Dewey and Louie clever and energetic; Goofy kind and naive; Daisy poised; Gyro inventive. Keep forms of address, pronouns and grammatical gender consistent with the context. For signs and titles be brief. For sound effects use a short Arabic sound such as «طاخ!» or «بوم!» when appropriate.`;
+}
+function contextPrompt(prev){
+  if(!prev||!prev.length)return '';
+  return `\nPrevious page dialogue, for continuity of names, pronouns, running jokes and plot only. Do not translate or repeat it:\n`+
+    prev.map(b=>`- ${b.speaker?b.speaker+': ':''}${b.text||''} => ${b.tr||''}`).join('\n');
+}
+function buildPrompt(no,n,prev){
+  const t=TGT(),T=LANGNAME[t];
   return `This is page ${no} of ${n} of a comic. Detect the source language automatically (it may be English, Arabic, Italian, French, German or another language). Translate everything into ${T}.
-Find ALL readable text on the page: speech bubbles, thought bubbles, caption boxes, signs, labels, price tags, shop texts, titles and credits. Skip huge stylized sound effects that are part of the artwork, logos, page numbers, and any copyright or watermark symbol.
-Return a JSON array. Each item: {"box":[ymin,xmin,ymax,xmax], "lines":N, "kind":"bubble|thought|caption|sign|title|sfx", "text":"original text", "tr":"${T} translation"}.
-Rules for box: coordinates are 0-1000 relative to the image, and the box must TIGHTLY cover only the letters of that text (all of its lines together), not the bubble outline and not the bubble tail.
-Rules for lines: N is the number of text lines the original text occupies.
-Rules for kind: bubble = speech balloon, thought = thought cloud, caption = narration box, sign = text written on objects or scenery, title = story title or heading, sfx = sound effect lettering.
-Rules for tr: ${style} Use the whole page as context. Keep it about as short as the original so it fits the bubble. Attach punctuation directly to the word with no space before it.${g}`;
+Scan the page panel by panel. Find ALL readable text: speech bubbles, thought bubbles, caption boxes, signs, labels, price tags, shop texts, titles, credits and replaceable sound effects. Skip page numbers, logos, copyright notices and watermarks. Skip only huge decorative sound effects that are inseparable from the artwork.
+Return one item per separate text block. Never merge two bubbles, even when the same character speaks twice; treat each lobe of a joined double bubble as its own item when it holds its own text. Do not split one bubble into several items.
+Fields:
+- order: reading order in the ORIGINAL page, panel by panel, top to bottom and left to right, starting at 1.
+- box: [ymin,xmin,ymax,xmax], integers 0-1000 relative to the image. It must TIGHTLY cover only the letters of the original text, all lines together. Include every letter and punctuation mark; do not include the bubble outline or tail, and do not leave letters outside the box.
+- bubble_box: [ymin,xmin,ymax,xmax], integers 0-1000. For a speech/thought bubble or caption, this is the usable INNER area inside the outline, excluding the tail. The text box must lie inside it. For a sign, title or sound effect, use the area the lettering occupies, only slightly larger than box.
+- lines: number of lines the original text occupies.
+- kind: bubble, thought, caption, sign, title or sfx.
+- speaker: the speaking character's name if identifiable, otherwise an empty string.
+- uncertain: true only if any word is hard to read.
+- text: exact transcription of the original, preserving wording, numbers and punctuation. Do not correct or paraphrase it. If a word is partly unreadable, give the most likely reading and set uncertain to true.
+- tr: the ${T} translation. ${translationStyle(t,T)}
+Use the whole page as context before translating any bubble, so pronouns, replies and jokes make sense.${contextPrompt(prev)}${glossaryPrompt(T)}`;
+}
+const BOX_SCHEMA={type:'ARRAY',items:{type:'INTEGER'}};
+const PAGE_SCHEMA={type:'ARRAY',items:{type:'OBJECT',properties:{
+  box:BOX_SCHEMA,bubble_box:BOX_SCHEMA,lines:{type:'INTEGER'},
+  kind:{type:'STRING',enum:['bubble','thought','caption','sign','title','sfx']},
+  speaker:{type:'STRING'},order:{type:'INTEGER'},uncertain:{type:'BOOLEAN'},
+  text:{type:'STRING'},tr:{type:'STRING'}
+},required:['box','bubble_box','lines','kind','speaker','order','uncertain','text','tr']}};
+const POLISH_SCHEMA={type:'ARRAY',items:{type:'OBJECT',properties:{
+  i:{type:'INTEGER'},tr:{type:'STRING'}
+},required:['i','tr']}};
+function buildPolishPrompt(items,prev){
+  const t=TGT(),T=LANGNAME[t];
+  const list=items.map((b,i)=>({i,kind:b.kind,speaker:b.speaker||'',original:b.text,draft:b.tr,
+    original_lines:b.lines||1,
+    bubble_width:b.bubbleBox?Math.round(b.bubbleBox[3]-b.bubbleBox[1]):null,
+    bubble_height:b.bubbleBox?Math.round(b.bubbleBox[2]-b.bubbleBox[0]):null}));
+  return `You are the final comic editor revising one translated page. The target language is ${T}.
+Revise ONLY the translation of each item. Return every item once, with the same i, in the same order. Do not add, remove, merge or split items.
+For each item, check the draft against the original: meaning, who is speaking to whom, pronouns and gender, names, numbers, negation, humour and punchline. Fix anything literal, stiff, ambiguous or wrong. ${translationStyle(t,T)}
+Bubble fit matters: bubble_width and bubble_height are relative to a 1000x1000 page. Prefer a translation no longer than the draft; shorten it when the bubble is narrow or the draft is wordy, without losing information or the joke. A short bubble should stay short.
+Read all items together as one scene before revising, so replies and running jokes connect.${contextPrompt(prev)}${glossaryPrompt(T)}
+Items as JSON:
+${JSON.stringify(list)}`;
 }
 
 /* ---------- ملفات ومساعدات ---------- */
@@ -540,18 +615,21 @@ function parseJSON(raw){
     throw new Error('رد غير مفهوم من الخدمة');
   }
 }
-async function askGemini(key,b64,no,n){
-  const url='https://generativelanguage.googleapis.com/v1beta/models/'+MODEL+':generateContent?key='+key;
+async function askGemini(key,prompt,b64,schema){
+  const url='https://generativelanguage.googleapis.com/v1beta/models/'+MODEL()+':generateContent';
+  let useSchema=schema||null;
   for(let a=0;a<6;a++){
     if(stopFlag)throw new Error('تم الإيقاف');
     let r,j;
+    const parts=[{text:prompt}];
+    if(b64)parts.push({inline_data:{mime_type:'image/jpeg',data:b64}});
+    const generationConfig={responseMimeType:'application/json'};
+    if(useSchema)generationConfig.responseSchema=useSchema;
     try{
       r=await fetch(url,{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({
-          contents:[{parts:[{text:buildPrompt(no,n)},{inline_data:{mime_type:'image/jpeg',data:b64}}]}],
-          generationConfig:{responseMimeType:'application/json',temperature:0.3}
-        })
+        method:'POST',
+        headers:{'Content-Type':'application/json','x-goog-api-key':key},
+        body:JSON.stringify({contents:[{parts}],generationConfig})
       });
       j=await r.json().catch(()=>({}));
     }catch(e){
@@ -564,6 +642,10 @@ async function askGemini(key,b64,no,n){
       const arr=parseJSON(cand.content.parts.map(p=>p.text||'').join(''));
       return Array.isArray(arr)?arr:[];
     }
+    if(r.status===400&&useSchema){
+      // بعض النماذج أو الإصدارات قد لا تقبل المخطط؛ نعيد المحاولة مرة بدونه
+      useSchema=null;continue;
+    }
     if(r.status===429||r.status>=500){
       $('log').textContent='الخدمة مشغولة، إعادة المحاولة بعد شوية...';
       await sleep(15000*(a+1));
@@ -574,15 +656,83 @@ async function askGemini(key,b64,no,n){
   throw new Error('الخدمة مشغولة، جرب بعد شوية.');
 }
 
+function normBox(box){
+  if(!Array.isArray(box)||box.length<4)return null;
+  let[y1,x1,y2,x2]=box.slice(0,4).map(Number);
+  if(![y1,x1,y2,x2].every(isFinite))return null;
+  if(x2<x1)[x1,x2]=[x2,x1];
+  if(y2<y1)[y1,y2]=[y2,y1];
+  x1=Math.max(0,Math.min(1000,x1));x2=Math.max(0,Math.min(1000,x2));
+  y1=Math.max(0,Math.min(1000,y1));y2=Math.max(0,Math.min(1000,y2));
+  if(x2-x1<2||y2-y1<2)return null;
+  return[y1,x1,y2,x2];
+}
+function boxIoU(a,b){
+  const y1=Math.max(a[0],b[0]),x1=Math.max(a[1],b[1]);
+  const y2=Math.min(a[2],b[2]),x2=Math.min(a[3],b[3]);
+  if(x2<=x1||y2<=y1)return 0;
+  const inter=(x2-x1)*(y2-y1);
+  const area=x=>(x[2]-x[0])*(x[3]-x[1]);
+  return inter/(area(a)+area(b)-inter);
+}
+function cleanItems(arr){
+  const items=[];
+  (arr||[]).forEach(b=>{
+    if(!b||!/[\p{L}\p{N}]/u.test(b.text||''))return;
+    const box=normBox(b.box);
+    if(!box)return;
+    let bubbleBox=normBox(b.bubble_box||b.bubbleBox);
+    // صندوق الفقاعة لازم يحتوي النص؛ لو النموذج غلط، نوسّعه أو نتجاهله
+    if(bubbleBox){
+      bubbleBox=[Math.min(bubbleBox[0],box[0]),Math.min(bubbleBox[1],box[1]),
+                 Math.max(bubbleBox[2],box[2]),Math.max(bubbleBox[3],box[3])];
+      const bw=bubbleBox[3]-bubbleBox[1],bh=bubbleBox[2]-bubbleBox[0];
+      if(bw>650||bh>650)bubbleBox=null;
+    }
+    const item={box,bubbleBox,lines:Math.max(1,Math.round(Number(b.lines)||1)),
+      kind:String(b.kind||'bubble').toLowerCase(),speaker:String(b.speaker||'').trim(),
+      order:Number(b.order)||0,uncertain:!!b.uncertain,
+      text:String(b.text||'').trim(),tr:fix(b.tr||b.ar),scale:1,skip:false};
+    const dup=items.findIndex(o=>boxIoU(o.box,item.box)>0.72&&
+      (o.text.toLowerCase()===item.text.toLowerCase()||
+       o.text.toLowerCase().includes(item.text.toLowerCase())||
+       item.text.toLowerCase().includes(o.text.toLowerCase())));
+    if(dup>=0){
+      if(item.text.length>items[dup].text.length)items[dup]=item;
+    }else items.push(item);
+  });
+  items.sort((a,b)=>(a.order&&b.order?a.order-b.order:0)||
+    (Math.abs(a.box[0]-b.box[0])>18?a.box[0]-b.box[0]:a.box[1]-b.box[1]));
+  items.forEach((b,i)=>b.order=i+1);
+  return items;
+}
+function prevContext(s){
+  const prev=pages.find(p=>p.no===s.no-1&&p.status==='done'&&p.bubbles&&p.bubbles.length);
+  if(!prev)return null;
+  return prev.bubbles.filter(b=>!b.skip&&b.text).slice(-14)
+    .map(b=>({speaker:b.speaker||'',text:b.text,tr:b.tr||''}));
+}
+
 async function translateOne(s,key){
   const blob=await getPageBlob(s.no-1,true);
-  const arr=await askGemini(key,await blobToB64(blob),s.no,src.n);
+  const prev=prevContext(s);
+  const arr=await askGemini(key,buildPrompt(s.no,src.n,prev),await blobToB64(blob),PAGE_SCHEMA);
+  const items=cleanItems(arr);
+  if($('tmode').value==='best'&&items.length){
+    try{
+      $('log').textContent='مراجعة ترجمة صفحة '+s.no+'...';
+      const polished=await askGemini(key,buildPolishPrompt(items,prev),null,POLISH_SCHEMA);
+      (polished||[]).forEach(p=>{
+        const it=items[Number(p&&p.i)];
+        if(it&&p.tr&&String(p.tr).trim())it.tr=fix(p.tr);
+      });
+    }catch(e){
+      if(stopFlag)throw e;
+      // لو المراجعة فشلت، الترجمة الأولى موجودة ونكمل بيها
+    }
+  }
   const manual=(s.bubbles||[]).filter(b=>b.manual);
-  s.bubbles=arr
-    .filter(b=>b&&Array.isArray(b.box)&&b.box.length>=4&&/[\p{L}\p{N}]/u.test(b.text||''))
-    .map(b=>({box:b.box.map(Number),lines:b.lines,kind:b.kind,text:b.text,tr:fix(b.tr||b.ar),scale:1,skip:false}))
-    .filter(b=>b.box.every(v=>isFinite(v)))
-    .concat(manual);
+  s.bubbles=items.concat(manual);
 }
 
 function setBar(){
@@ -944,8 +1094,33 @@ function eraseRect(c,x1,y1,x2,y2,mode){
   c.putImageData(img,x1-M,y1-M);
 }
 
+// الإحداثيات المحفوظة دايمًا على الصفحة الأصلية؛ القلب بيحصل وقت العرض بس
+function boxPx(box,W,H){
+  let y1=box[0]/1000*H,x1=box[1]/1000*W,y2=box[2]/1000*H,x2=box[3]/1000*W;
+  if(x2<x1)[x1,x2]=[x2,x1];
+  if(y2<y1)[y1,y2]=[y2,y1];
+  if(FLIP())[x1,x2]=[W-x2,W-x1];
+  return{x1:Math.max(0,x1),y1:Math.max(0,y1),x2:Math.min(W,x2),y2:Math.min(H,y2)};
+}
+function bubbleRun(bx,kind){
+  const cx=(bx.x1+bx.x2)/2,cy=(bx.y1+bx.y2)/2;
+  const rx=(bx.x2-bx.x1)/2,ry=(bx.y2-bx.y1)/2;
+  return ya=>{
+    if(ya<bx.y1||ya>bx.y2)return null;
+    if(kind==='caption'){
+      const inset=rx*0.06;
+      return[bx.x1+inset,bx.x2-inset];
+    }
+    const dy=ry?Math.max(-1,Math.min(1,(ya-cy)/ry)):0;
+    const half=rx*Math.sqrt(Math.max(0,1-dy*dy))*0.94;
+    return half>4?[cx-half,cx+half]:null;
+  };
+}
 function applyErases(c,list,W,H){
-  (list||[]).forEach(e=>eraseRect(c,e.box[1]/1000*W,e.box[0]/1000*H,e.box[3]/1000*W,e.box[2]/1000*H,e.mode));
+  (list||[]).forEach(e=>{
+    const b=boxPx(e.box,W,H);
+    eraseRect(c,b.x1,b.y1,b.x2,b.y2,e.mode);
+  });
 }
 function rebuildBase(){
   const cv=$('cv'),c=cv.getContext('2d');
@@ -955,15 +1130,17 @@ function rebuildBase(){
 }
 
 /* ---------- توزيع النص ---------- */
-function layout(c,t,getRun,cy,cap,minFs,hh){
+function layout(c,t,getRun,cy,cap,minFs,hh,prefLines){
   minFs=minFs||9;
   const words=t.split(/\s+/).filter(Boolean);
   if(!words.length)return null;
+  const pref=Math.max(1,Math.min(words.length,Math.round(prefLines)||1));
   for(let fs=Math.floor(cap);fs>=minFs;fs--){
     c.font=fontStr(fs);
-    const lh=fs*1.25;
+    const lh=fs*1.2;
     const ww=words.map(w=>c.measureText(w).width);
     const sp=c.measureText(' ').width;
+    const widthOf=line=>line.reduce((a,w)=>a+c.measureText(w).width,0)+sp*Math.max(0,line.length-1);
     const avail=(top,li)=>{
       const ya=top+li*lh,yb=ya+lh;
       let L=-1e9,R=1e9;
@@ -972,7 +1149,7 @@ function layout(c,t,getRun,cy,cap,minFs,hh){
         if(!r)return null;
         L=Math.max(L,r[0]);R=Math.min(R,r[1]);
       }
-      const w=(R-L)*0.9;
+      const w=(R-L)*0.92;
       return w>0?{w,cx:(L+R)/2}:null;
     };
     for(const sh of[0,0.07,-0.07,0.14,-0.14]){
@@ -987,7 +1164,7 @@ function layout(c,t,getRun,cy,cap,minFs,hh){
           if(add<=av.w*f){cur.push(words[k]);curW=add;}
           else{
             if(!cur.length)return null;
-            lines.push(cur.join(' '));
+            lines.push(cur);
             li++;
             if(li>=n)return null;
             av=avail(top,li);
@@ -995,10 +1172,24 @@ function layout(c,t,getRun,cy,cap,minFs,hh){
             cur=[words[k]];curW=ww[k];
           }
         }
-        lines.push(cur.join(' '));
-        return lines;
+        lines.push(cur);
+        // تجنّب سطر أخير فيه كلمة قصيرة لوحدها لو ينفع نوازن السطرين
+        if(lines.length>1){
+          const last=lines[lines.length-1],before=lines[lines.length-2];
+          if(last.length===1&&before.length>2){
+            const moved=before[before.length-1];
+            const avLast=avail(top,lines.length-1);
+            if(avLast&&widthOf([moved,...last])<=avLast.w*f){
+              before.pop();last.unshift(moved);
+            }
+          }
+        }
+        return lines.map(l=>l.join(' '));
       };
-      for(let n=1;n<=words.length;n++){
+      // نفضّل عدد سطور قريب من الأصل، عشان النص يملأ الفقاعة بشكل طبيعي
+      const ns=Array.from({length:words.length},(_,i)=>i+1)
+        .sort((a,b)=>Math.abs(a-pref)-Math.abs(b-pref)||a-b);
+      for(const n of ns){
         let lines=wrapN(n,1);
         if(!lines)continue;
         const m=lines.length;
@@ -1025,41 +1216,63 @@ const isTitleKind=b=>['title','sign','sfx'].includes(String(b.kind||'').toLowerC
 function renderBubbles(c,list,W,H,hlIdx){
   setFam();
   const items=[];
-  (list||[]).forEach((b,idx)=>{
+  (list||[]).forEach(b=>{
     if(b.skip||!b.box||b.box.length<4)return;
-    let y1=b.box[0]/1000*H,x1=b.box[1]/1000*W,y2=b.box[2]/1000*H,x2=b.box[3]/1000*W;
-    if(x2<x1){const t=x1;x1=x2;x2=t;}
-    if(y2<y1){const t=y1;y1=y2;y2=t;}
-    x1=Math.max(0,x1);y1=Math.max(0,y1);x2=Math.min(W,x2);y2=Math.min(H,y2);
-    if(x2-x1<3||y2-y1<3)return;
-    const res=b.manual?manualRes(x1,y1,x2,y2):(cleanBubble(c,x1,y1,x2,y2)||cleanArt(c,x1,y1,x2,y2));
-    items.push({b,x1,y1,x2,y2,res,txt:finalText(b.tr)});
+    const t=boxPx(b.box,W,H);
+    if(t.x2-t.x1<3||t.y2-t.y1<3)return;
+    const bx=b.bubbleBox?boxPx(b.bubbleBox,W,H):null;
+    let res;
+    if(b.manual){
+      res=manualRes(t.x1,t.y1,t.x2,t.y2);
+    }else{
+      // نوسّع صندوق الحروف سنة صغيرة عشان أي حرف على الطرف يتمسح،
+      // من غير ما نخرج بره الفقاعة نفسها
+      const px=Math.max(3,(t.x2-t.x1)*0.05),py=Math.max(3,(t.y2-t.y1)*0.08);
+      let ex1=t.x1-px,ey1=t.y1-py,ex2=t.x2+px,ey2=t.y2+py;
+      if(bx){
+        ex1=Math.max(bx.x1,ex1);ey1=Math.max(bx.y1,ey1);
+        ex2=Math.min(bx.x2,ex2);ey2=Math.min(bx.y2,ey2);
+      }
+      res=cleanBubble(c,ex1,ey1,ex2,ey2);
+      if(!res){
+        res=cleanArt(c,ex1,ey1,ex2,ey2);
+        if(bx&&['bubble','thought','caption'].includes(String(b.kind||'').toLowerCase())){
+          res.getRun=bubbleRun(bx,b.kind);
+          delete res.expand;
+        }
+      }
+    }
+    items.push({b,x1:t.x1,y1:t.y1,x2:t.x2,y2:t.y2,bx,res,txt:finalText(b.tr)});
   });
   const minFs=Math.max(6,Math.round(W*0.0085));
   c.direction=TGT()==='ar'?'rtl':'ltr';
   c.textAlign='center';c.textBaseline='middle';c.lineJoin='round';
   // أقصى مقاس يناسب كل فقاعة
   items.forEach(it=>{
-    const{b,y1,y2}=it;
+    const{b,y1,y2,bx}=it;
     if(!it.txt)return;
     useFont(b.font);
     const nl=Math.max(1,Math.round(Number(b.lines)||1));
-    it.capMax=Math.max(minFs+1,Math.min((y2-y1)/nl*1.15,b.manual?(y2-y1):W*0.06));
-    it.lay0=layout(c,it.txt,it.res.getRun,(y1+y2)/2,it.capMax,minFs,y2-y1);
+    it.cy=bx?(bx.y1+bx.y2)/2:(y1+y2)/2;
+    it.hh=bx?(bx.y2-bx.y1):(y2-y1);
+    const usableH=bx?Math.min(bx.y2-bx.y1,(y2-y1)*1.45):(y2-y1);
+    it.capMax=Math.max(minFs+1,Math.min(usableH/nl*1.12,b.manual?(y2-y1):W*0.055));
+    it.lay0=layout(c,it.txt,it.res.getRun,it.cy,it.capMax,minFs,it.hh,nl);
   });
   // مقاس موحد للصفحة (الوسيط)
   const sizes=items.filter(it=>it.lay0&&!isTitleKind(it.b)&&!it.b.manual).map(it=>it.lay0.fs).sort((a,b)=>a-b);
   const target=sizes.length?sizes[Math.floor(sizes.length/2)]:0;
   items.forEach(it=>{
     if(!it.txt)return;
-    const{b,x1,y1,x2,y2,res}=it;
+    const{b,x1,y1,x2,y2,bx,res}=it;
     useFont(b.font);
-    const cx=(x1+x2)/2,cy=(y1+y2)/2;
+    const cx=bx?(bx.x1+bx.x2)/2:(x1+x2)/2,cy=it.cy;
+    const nl=Math.max(1,Math.round(Number(b.lines)||1));
     let cap=it.lay0?it.lay0.fs:it.capMax;
     if(target&&!isTitleKind(b)&&!b.manual)cap=Math.min(cap,target*1.1);
     cap=Math.max(minFs,cap*(b.scale||1));
-    let lay=layout(c,it.txt,res.getRun,cy,cap,minFs,y2-y1)||it.lay0;
-    if(!lay&&res.expand)lay=layout(c,it.txt,res.expand,cy,cap,minFs,y2-y1);
+    let lay=layout(c,it.txt,res.getRun,cy,cap,minFs,it.hh,nl)||it.lay0;
+    if(!lay&&res.expand)lay=layout(c,it.txt,res.expand,cy,cap,minFs,it.hh,nl);
     const bgc=res.bg;
     const dark=lum(bgc[0],bgc[1],bgc[2])<110;
     let color=dark?'#fff':'#000';
@@ -1083,9 +1296,9 @@ function renderBubbles(c,list,W,H,hlIdx){
   });
   setFam();
   if(hlIdx>=0&&list&&list[hlIdx]&&list[hlIdx].box){
-    const bx=list[hlIdx].box;
+    const b=boxPx(list[hlIdx].bubbleBox||list[hlIdx].box,W,H);
     c.strokeStyle='#e11';c.lineWidth=3;
-    c.strokeRect(bx[1]/1000*W-4,bx[0]/1000*H-4,(bx[3]-bx[1])/1000*W+8,(bx[2]-bx[0])/1000*H+8);
+    c.strokeRect(b.x1-4,b.y1-4,(b.x2-b.x1)+8,(b.y2-b.y1)+8);
   }
 }
 
@@ -1098,7 +1311,10 @@ async function draw(s,cv,hlIdx,opt){
   if(opt.stale&&opt.stale()){if(bm.close)bm.close();return false;}
   cv.width=bm.width;cv.height=bm.height;
   const c=cv.getContext('2d',{willReadFrequently:true});
-  c.drawImage(bm,0,0);
+  if(FLIP()){
+    c.save();c.translate(cv.width,0);c.scale(-1,1);
+    c.drawImage(bm,0,0);c.restore();
+  }else c.drawImage(bm,0,0);
   if(bm.close)bm.close();
   orig=c.getImageData(0,0,cv.width,cv.height);
   applyErases(c,s.erases,cv.width,cv.height);
@@ -1195,7 +1411,8 @@ function buildEdits(){
     const lab=document.createElement('div');lab.className='orig';
     const tag=document.createElement('span');tag.className='tag';tag.textContent=String(i+1);
     lab.appendChild(tag);
-    lab.appendChild(document.createTextNode(b.manual?'(نص مضاف يدويا)':(b.text||'')));
+    lab.appendChild(document.createTextNode(b.manual?'(نص مضاف يدويا)':
+      ((b.speaker?b.speaker+': ':'')+(b.text||'')+(b.uncertain?'  ⚠️ قراءة غير مؤكدة، راجعها':''))));
 
     const t=document.createElement('textarea');
     t.value=b.tr||'';t.rows=2;t.dir='auto';
@@ -1269,6 +1486,7 @@ function buildEdits(){
       const mv=document.createElement('div');mv.className='mini';mv.textContent='تحريك وتغيير حجم صندوق النص';adv.appendChild(mv);
       const r3=document.createElement('div');r3.className='row';
       const move=(dx,dy)=>mut(()=>{
+        if(FLIP())dx=-dx;
         const bx=b.box,w=bx[3]-bx[1],h=bx[2]-bx[0];
         let y1=Math.max(0,Math.min(1000-h,bx[0]+dy)),x1=Math.max(0,Math.min(1000-w,bx[1]+dx));
         b.box=[y1,x1,y1+h,x1+w];
@@ -1396,7 +1614,10 @@ cvEl.addEventListener('pointerup',async()=>{
   hideSel();
   if(x2-x1<8||y2-y1<8)return;
   const W=cvEl.width,H=cvEl.height,p=pages[cur];
-  const box=[y1/H*1000,x1/W*1000,y2/H*1000,x2/W*1000];
+  // التحديد بيحصل على الصورة المعروضة (المقلوبة)، والحفظ على إحداثيات الأصل
+  const box=FLIP()
+    ?[y1/H*1000,1000-x2/W*1000,y2/H*1000,1000-x1/W*1000]
+    :[y1/H*1000,x1/W*1000,y2/H*1000,x2/W*1000];
   pushHist();
   if(tool==='text'){
     if(!p.bubbles)p.bubbles=[];
@@ -1457,7 +1678,7 @@ async function exportAll(fmt){
         }
         cv.width=cv.height=1;
       }
-      const name=baseName()+'-'+suffix+(parts>1?'-part'+(p+1):'');
+      const name=baseName()+'-'+suffix+(FLIP()?'-rtl':'')+(parts>1?'-part'+(p+1):'');
       if(fmt==='pdf')download(doc.output('blob'),name+'.pdf');
       else download(await zip.generateAsync({type:'blob'}),name+'.cbz');
       doc=null;zip=null;
